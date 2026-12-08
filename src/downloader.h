@@ -1,0 +1,44 @@
+#pragma once
+#include <QElapsedTimer>
+#include <QObject>
+#include <QQueue>
+#include <QThread>
+#include <QTimer>
+#include <memory>
+
+namespace libtorrent { struct session; }
+
+class Downloader final : public QObject {
+    Q_OBJECT
+public:
+    explicit Downloader(QString stateDirectory, QString mediaDirectory, QObject *parent = nullptr);
+    ~Downloader() override;
+    static QString inspect(const QByteArray &data, QString *error);
+    bool saveSeed(const QString &hash, const QByteArray &data);
+    void enqueue(const QString &hash);
+    void cancel(const QString &hash);
+    void shutdown();
+    bool busy() const;
+    QString root() const { return mediaDirectory_; }
+signals:
+    void progress(QString hash, int percent, QString status);
+    void completed(QString hash, QString path);
+    void failed(QString hash, QString reason);
+    void idle();
+private:
+    struct Work;
+    void next();
+    void tick();
+    void closeSession();
+    void finish();
+    void fail(const QString &reason);
+    QString stateFile(const QString &hash, const QString &extension) const;
+    QString stateDirectory_;
+    QString mediaDirectory_;
+    QQueue<QString> queue_;
+    std::unique_ptr<libtorrent::session> session_;
+    std::unique_ptr<Work> work_;
+    QThread *closing_ = nullptr;
+    QTimer timer_;
+    bool quitting_ = false;
+};

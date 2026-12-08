@@ -1,0 +1,218 @@
+#include "catalog.h"
+
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QNetworkRequest>
+#include <QRegularExpression>
+#include <QSet>
+#include <QUrlQuery>
+#include <QXmlStreamReader>
+#include <algorithm>
+#include <memory>
+#include <tuple>
+
+namespace {
+bool torrentUrl(const QUrl &url) {
+    return url.scheme() == QStringLiteral("https") &&
+           (url.host() == QStringLiteral("anibt.net") || url.host() == QStringLiteral("www.anibt.net")) &&
+           url.path().startsWith(QStringLiteral("/api/torrent/")) &&
+           url.path().endsWith(QStringLiteral(".torrent"));
+}
+
+int subtitleLanguage(const QString &value) {
+    const auto upper = value.toUpper();
+    static const QRegularExpression simplified(QStringLiteral(R"((?:\b(?:CHS|SC|ZHO-HANS)\b|简[中体繁日]|簡[中體繁日]))"));
+    static const QRegularExpression traditional(QStringLiteral(R"((?:\b(?:CHT|TC|ZHO-HANT)\b|繁[中体體日]))"));
+    if (upper.contains(simplified)) return 2;
+    if (upper.contains(traditional)) return 1;
+    return 0;
+}
+
+bool singleEpisode(const QString &key, int episode) {
+    static const QRegularExpression single(QStringLiteral(R"(^(?:E|EP)?0*(\d+)$)"), QRegularExpression::CaseInsensitiveOption);
+    const auto match = single.match(key.trimmed());
+    return episode > 0 && match.hasMatch() && match.captured(1).toInt() == episode;
+}
+
+Release readItem(QXmlStreamReader &xml) {
+    Release result;
+    QString key, subtitle, languages;
+    while (xml.readNextStartElement()) {
+        const auto name = xml.name().toString();
+        const auto ns = xml.namespaceUri();
+        const bool structured = ns == QStringLiteral("https://anibt.net/xmlns/rss/1.0/");
+        if (name == QStringLiteral("title") && ns.isEmpty()) {
+            result.title = xml.readElementText().trimmed();
+        } else if (name == QStringLiteral("pubDate") && ns.isEmpty()) {
+            result.published = QDateTime::fromString(xml.readElementText(), Qt::RFC2822Date);
+        } else if (name == QStringLiteral("enclosure") && ns.isEmpty()) {
+            if (result.url.isEmpty()) result.url = QUrl(xml.attributes().value(QStringLiteral("url")).toString());
+            xml.skipCurrentElement();
+        } else if (structured && name == QStringLiteral("torrentUrl")) {
+            result.url = QUrl(xml.readElementText().trimmed());
+        } else if (structured && name == QStringLiteral("bgmId")) {
+            result.subject = xml.readElementText().toInt();
+        } else if (structured && name == QStringLiteral("episode")) {
+            result.episode = xml.readElementText().toInt();
+        } else if (structured && name == QStringLiteral("episodeKey")) {
+            key = xml.readElementText();
+        } else if (structured && name == QStringLiteral("resolution")) {
+            auto height = xml.readElementText().toLower().remove(QStringLiteral("p"));
+            result.height = height.toInt();
+        } else if (structured && name == QStringLiteral("subtitle")) {
+            subtitle = xml.readElementText().trimmed().toUpper();
+        } else if (structured && (name == QStringLiteral("language") || name == QStringLiteral("languages"))) {
+            languages += QStringLiteral(" ") + xml.readElementText(QXmlStreamReader::IncludeChildElements);
+        } else {
+            xml.skipCurrentElement();
+        }
+    }
+    if (!singleEpisode(key, result.episode)) result.episode = 0;
+    static const QRegularExpression raw(QStringLiteral(R"(\bRAW(?:S)?\b)"), QRegularExpression::CaseInsensitiveOption);
+    if (subtitle != QStringLiteral("NONE") && subtitle != QStringLiteral("RAW") && !result.title.contains(raw)) {
+        result.language = subtitleLanguage(languages + QStringLiteral(" ") + subtitle + QStringLiteral(" ") + result.title);
+    }
+    return result;
+}
+
+QUrl httpsUrl(const QString &host, const QString &path) {
+    QUrl url;
+    url.setScheme(QStringLiteral("https"));
+    url.setHost(host);
+    url.setPath(path);
+    return url;
+}
+
+bool extensionIn(const QString &path, const QSet<QString> &extensions) {
+    return extensions.contains(QFileInfo(path).suffix().toLower());
+}
+}
+
+QList<Release> readFeed(const QByteArray &payload, int expectedSubject, QString *error) {
+    QXmlStreamReader xml(payload);
+    QList<Release> entries;
+    while (!xml.atEnd()) {
+        const auto token = xml.readNext();
+        if (token == QXmlStreamReader::DTD) {
+            xml.raiseError(QStringLiteral("RSS DTD is not supported"));
+            break;
+        }
+        if (xml.isStartElement() && xml.name() == QStringLiteral("item") && xml.namespaceUri().isEmpty()) {
+            auto item = readItem(xml);
+            if (item.subject == expectedSubject && item.language > 0 && item.episode > 0 && torrentUrl(item.url))
+                entries.append(std::move(item));
+        }
+    }
+    if (xml.hasError()) {
+        if (error) *error = xml.errorString();
+        return {};
+    }
+    return entries;
+}
+
+std::optional<Release> bestRelease(const QList<Release> &entries, int episode) {
+    std::optional<Release> winner;
+    const auto rank = [](const Release &release) {
+        const int resolution = release.height == 1080 ? 2 : release.height == 720 ? 1 : 0;
+        return std::make_tuple(release.language, resolution, release.published, release.url.toString());
+    };
+    for (const auto &entry : entries) {
+        if ((episode == 0 || episode == entry.episode) && (!winner || rank(*winner) < rank(entry)))
+            winner = entry;
+    }
+    return winner;
+}
+
+QVariantMap subjectCard(const QJsonObject &subject) {
+    const auto primary = subject.value(QStringLiteral("name_cn")).toString();
+    const auto images = subject.value(QStringLiteral("images")).toObject();
+    const auto image = images.value(QStringLiteral("large")).toString();
+    const auto score = subject.value(QStringLiteral("rating")).toObject().value(QStringLiteral("score"));
+    return {
+        {QStringLiteral("id"), subject.value(QStringLiteral("id")).toInt()},
+        {QStringLiteral("title"), primary.isEmpty() ? subject.value(QStringLiteral("name")).toString() : primary},
+        {QStringLiteral("image"), image.isEmpty() ? images.value(QStringLiteral("medium")).toString() : image},
+        {QStringLiteral("score"), score.toDouble()},
+        {QStringLiteral("summary"), subject.value(QStringLiteral("summary")).toString()}
+    };
+}
+
+bool isVideo(const QString &path) {
+    static const QSet<QString> extensions{QStringLiteral("mkv"), QStringLiteral("mp4"), QStringLiteral("webm"),
+                                           QStringLiteral("mov"), QStringLiteral("m4v"), QStringLiteral("ts"),
+                                           QStringLiteral("avi"), QStringLiteral("mpg"), QStringLiteral("mpeg")};
+    return extensionIn(path, extensions);
+}
+
+bool isSubtitle(const QString &path) {
+    static const QSet<QString> extensions{QStringLiteral("ass"), QStringLiteral("ssa"),
+                                           QStringLiteral("srt"), QStringLiteral("vtt")};
+    return extensionIn(path, extensions);
+}
+
+Catalog::Catalog(QObject *parent) : QObject(parent), network_(this) {}
+void Catalog::calendar(Reply callback) {
+    request(httpsUrl(QStringLiteral("api.bgm.tv"), QStringLiteral("/calendar")), {}, 3 * 1024 * 1024, std::move(callback));
+}
+void Catalog::search(const QString &keyword, Reply callback) {
+    auto url = httpsUrl(QStringLiteral("api.bgm.tv"), QStringLiteral("/v0/search/subjects"));
+    url.setQuery(QStringLiteral("limit=24"));
+    const QJsonObject requestBody{
+        {QStringLiteral("keyword"), keyword},
+        {QStringLiteral("filter"), QJsonObject{{QStringLiteral("type"), QJsonArray{2}}}}
+    };
+    request(url, QJsonDocument(requestBody).toJson(QJsonDocument::Compact), 3 * 1024 * 1024, std::move(callback));
+}
+void Catalog::episodes(int subject, Reply callback) {
+    auto url = httpsUrl(QStringLiteral("api.bgm.tv"), QStringLiteral("/v0/episodes"));
+    url.setQuery(QStringLiteral("subject_id=%1&type=0&limit=100").arg(subject));
+    request(url, {}, 1024 * 1024, std::move(callback));
+}
+void Catalog::feed(int subject, Reply callback) {
+    auto url = httpsUrl(QStringLiteral("anibt.net"), QStringLiteral("/rss/anime.xml"));
+    url.setQuery(QStringLiteral("bgmId=%1&limit=40").arg(subject));
+    request(url, {}, 5 * 1024 * 1024, std::move(callback));
+}
+void Catalog::torrent(const QUrl &url, Reply callback) {
+    if (!torrentUrl(url)) {
+        callback({}, QStringLiteral("无效的种子地址"));
+        return;
+    }
+    request(url, {}, 4 * 1024 * 1024, std::move(callback));
+}
+
+void Catalog::request(const QUrl &url, QByteArray post, qsizetype limit, Reply callback) {
+    QNetworkRequest options(url);
+    options.setTransferTimeout(15000);
+    options.setMaximumRedirectsAllowed(3);
+    options.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+    options.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("mostcalmman/AnimePlayer/0.1 (https://github.com/mostcalmman/anime-player)"));
+    options.setRawHeader("Accept", "application/json, application/rss+xml, application/x-bittorrent, */*");
+    QNetworkReply *reply = nullptr;
+    if (post.isEmpty()) {
+        reply = network_.get(options);
+    } else {
+        options.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        reply = network_.post(options, post);
+    }
+    auto buffer = std::make_shared<QByteArray>();
+    auto overflow = std::make_shared<bool>(false);
+    connect(reply, &QIODevice::readyRead, this, [reply, buffer, overflow, limit] {
+        if (*overflow) return;
+        buffer->append(reply->read(limit - buffer->size() + 1));
+        if (buffer->size() > limit) {
+            *overflow = true;
+            reply->abort();
+        }
+    });
+    connect(reply, &QNetworkReply::finished, this, [reply, buffer, overflow, limit, callback = std::move(callback)] {
+        const auto error = *overflow ? QStringLiteral("响应超过大小限制") :
+                           reply->error() != QNetworkReply::NoError ? reply->errorString() : QString();
+        if (error.isEmpty()) buffer->append(reply->read(limit - buffer->size() + 1));
+        if (buffer->size() > limit) callback({}, QStringLiteral("响应超过大小限制"));
+        else callback(error.isEmpty() ? std::move(*buffer) : QByteArray(), error);
+        reply->deleteLater();
+    });
+}

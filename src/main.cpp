@@ -1,0 +1,83 @@
+#include "controller.h"
+#include "player.h"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QDir>
+#include <QFileInfo>
+#include <QLockFile>
+#include <QMessageBox>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickWindow>
+#include <QSGRendererInterface>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+
+int main(int argc, char *argv[]) {
+    QApplication application(argc, argv);
+    application.setApplicationName(QStringLiteral("Anime Player"));
+    application.setOrganizationName(QStringLiteral("AnimePlayer"));
+    application.setApplicationVersion(QStringLiteral("0.1.0"));
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+    QCommandLineParser arguments;
+    arguments.addHelpOption();
+    arguments.addVersionOption();
+    const QCommandLineOption smokeTest(QStringLiteral("smoke-test"), QStringLiteral("Verify GUI startup and exit."));
+    const QCommandLineOption smokeVideo(QStringLiteral("smoke-video"), QStringLiteral("Verify playback of a local video."),
+                                        QStringLiteral("path"));
+    arguments.addOption(smokeTest);
+    arguments.addOption(smokeVideo);
+    arguments.process(application);
+    const bool testing = arguments.isSet(smokeTest) || arguments.isSet(smokeVideo);
+    std::unique_ptr<QTemporaryDir> scratch;
+    auto directory = qEnvironmentVariable("ANIMEPLAYER_DATA_DIR",
+        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+    if (testing) {
+        scratch = std::make_unique<QTemporaryDir>();
+        if (!scratch->isValid()) return 2;
+        directory = scratch->path();
+    }
+    const auto startupError = [testing](const QString &text) {
+        qCritical().noquote() << text;
+        if (!testing) QMessageBox::critical(nullptr, QStringLiteral("Anime Player"), text);
+        return 2;
+    };
+    if (directory.isEmpty() || !QDir().mkpath(directory)) return startupError(QStringLiteral("无法创建应用数据目录"));
+    QLockFile lock(QDir(directory).filePath(QStringLiteral("application.lock")));
+    if (!lock.tryLock()) return startupError(QStringLiteral("另一个 Anime Player 可能正在运行"));
+
+    Player playback;
+    Controller controller(directory, &playback, !testing);
+    if (!controller.storageError().isEmpty()) return startupError(controller.storageError());
+    qmlRegisterType<VideoSurface>("Anime.Player", 1, 0, "VideoSurface");
+    qmlRegisterType<DanmakuOverlay>("Anime.Player", 1, 0, "DanmakuOverlay");
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
+    engine.rootContext()->setContextProperty(QStringLiteral("playback"), &playback);
+    engine.rootContext()->setContextProperty(QStringLiteral("smokeMode"), testing);
+    engine.loadFromModule(QStringLiteral("Anime.Player"), QStringLiteral("Main"));
+    if (engine.rootObjects().isEmpty()) return startupError(QStringLiteral("无法加载主界面"));
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    if (!window) return startupError(QStringLiteral("主窗口类型错误"));
+    if (!testing) controller.setWindow(window);
+    if (testing) {
+        const QString video = arguments.value(smokeVideo);
+        QTimer::singleShot(12000, &application, [&application] { application.exit(3); });
+        if (video.isEmpty()) {
+            QObject::connect(window, &QQuickWindow::frameSwapped, &application, [&application] { application.exit(0); },
+                             Qt::SingleShotConnection);
+        } else {
+            const QFileInfo sample(video);
+            if (!sample.isFile()) return startupError(QStringLiteral("未找到测试视频"));
+            QObject::connect(&playback, &Player::positionChanged, &application, [&] {
+                if (playback.ready() && playback.position() >= 0.2) application.exit(0);
+            });
+            QObject::connect(&playback, &Player::errorChanged, &application, [&] {
+                if (!playback.error().isEmpty()) application.exit(startupError(playback.error()));
+            });
+            QTimer::singleShot(300, &application, [&playback, sample] { playback.open(QUrl::fromLocalFile(sample.absoluteFilePath())); });
+        }
+    }
+    return application.exec();
+}

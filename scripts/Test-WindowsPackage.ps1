@@ -1,0 +1,44 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [string]$PackageDirectory,
+    [string]$MediaFile
+)
+
+$ErrorActionPreference = 'Stop'
+$package = (Resolve-Path -LiteralPath $PackageDirectory).Path
+$exe = Join-Path $package 'AnimePlayer.exe'
+if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "AnimePlayer.exe was not found at $package." }
+
+$info = [Diagnostics.ProcessStartInfo]::new()
+$info.FileName = $exe
+$info.WorkingDirectory = $package
+$info.UseShellExecute = $false
+$info.RedirectStandardError = $true
+$info.RedirectStandardOutput = $true
+$info.ArgumentList.Add('--smoke-test')
+if ($MediaFile) {
+    $info.ArgumentList.Add('--smoke-video')
+    $info.ArgumentList.Add((Resolve-Path -LiteralPath $MediaFile).Path)
+}
+$info.Environment['PATH'] = (Join-Path $env:SystemRoot 'System32') + ';' + $env:SystemRoot
+foreach ($key in @('QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QML2_IMPORT_PATH', 'QML_IMPORT_PATH', 'QT_QPA_PLATFORM', 'QSG_RHI_BACKEND', 'QT_OPENGL', 'QT_QUICK_BACKEND')) {
+    $info.Environment.Remove($key) | Out-Null
+}
+
+$process = [Diagnostics.Process]::Start($info)
+try {
+    $output = $process.StandardOutput.ReadToEndAsync()
+    $errors = $process.StandardError.ReadToEndAsync()
+    if (!$process.WaitForExit(25000)) {
+        $process.Kill()
+        $process.WaitForExit()
+        throw 'The package smoke test did not exit within 25 seconds.'
+    }
+    if ($output.Result) { Write-Output $output.Result }
+    if ($errors.Result) { Write-Verbose $errors.Result }
+    if ($process.ExitCode -ne 0) { throw "Package smoke test failed ($($process.ExitCode)). $($errors.Result)" }
+    Write-Output 'Packaged Windows application passed the smoke test.'
+} finally {
+    $process.Dispose()
+}

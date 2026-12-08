@@ -1,0 +1,199 @@
+#include "library.h"
+#include "catalog.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSqlError>
+#include <QSqlRecord>
+#include <QUuid>
+
+namespace {
+qint64 now() { return QDateTime::currentSecsSinceEpoch(); }
+
+QVariantMap one(const QVariantList &rows) {
+    return rows.isEmpty() ? QVariantMap{} : rows.first().toMap();
+}
+
+QString canonicalFile(const QString &path) {
+    return QDir::fromNativeSeparators(QFileInfo(path).canonicalFilePath());
+}
+
+bool inside(const QString &path, const QString &root) {
+    if (root.isEmpty() || path.isEmpty()) return false;
+#ifdef Q_OS_WIN
+    return path.startsWith(root + u'/', Qt::CaseInsensitive);
+#else
+    return path.startsWith(root + u'/');
+#endif
+}
+}
+
+Library::Library(const QString &path)
+    : connection_(QUuid::createUuid().toString()), db_(QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection_)) {
+    db_.setDatabaseName(path);
+    if (!db_.open()) {
+        error_ = db_.lastError().text();
+        return;
+    }
+    const QStringList schema{
+        QStringLiteral("PRAGMA busy_timeout=3000"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS following (id INTEGER PRIMARY KEY,title TEXT NOT NULL,image TEXT,score REAL,summary TEXT)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS tasks (subject INTEGER,episode INTEGER,title TEXT,hash TEXT PRIMARY KEY,state TEXT,detail TEXT, UNIQUE(subject,episode))"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS media (path TEXT PRIMARY KEY,subject INTEGER,episode INTEGER,title TEXT,managed INTEGER,file_size INTEGER,modified INTEGER,position REAL DEFAULT 0,watched INTEGER DEFAULT 0,keep INTEGER DEFAULT 0,deleted INTEGER DEFAULT 0,cleaning INTEGER DEFAULT 0)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY,data BLOB NOT NULL)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS options (id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL, days INTEGER NOT NULL)"),
+        QStringLiteral("INSERT OR IGNORE INTO options VALUES (1,0,7)")
+    };
+    for (const auto &command : schema) {
+        auto result = query(command);
+        if (result.lastError().isValid()) {
+            error_ = result.lastError().text();
+            break;
+        }
+    }
+}
+
+Library::~Library() {
+    db_.close();
+    db_ = QSqlDatabase();
+    QSqlDatabase::removeDatabase(connection_);
+}
+
+QSqlQuery Library::query(const QString &statement, const QVariantList &values) const {
+    QSqlQuery result(db_);
+    result.prepare(statement);
+    for (const auto &value : values) result.addBindValue(value.isNull() ? QVariant(QStringLiteral("")) : value);
+    result.exec();
+    return result;
+}
+
+bool Library::execute(const QString &statement, const QVariantList &values) const {
+    return query(statement, values).isActive();
+}
+
+QVariantList Library::records(const QString &statement, const QVariantList &values) const {
+    auto result = query(statement, values);
+    QVariantList rows;
+    const auto record = result.record();
+    while (result.next()) {
+        QVariantMap row;
+        for (int i = 0; i < record.count(); ++i) row.insert(record.fieldName(i), result.value(i));
+        rows.append(row);
+    }
+    return rows;
+}
+
+bool Library::setFollowing(const QVariantMap &card, bool enabled) {
+    if (!enabled) return execute(QStringLiteral("DELETE FROM following WHERE id=?"), {card.value("id")});
+    return execute(QStringLiteral("INSERT OR IGNORE INTO following VALUES (?,?,?,?,?)"),
+                   {card.value("id"), card.value("title"), card.value("image"), card.value("score"), card.value("summary")});
+}
+QVariantList Library::following() const {
+    return records(QStringLiteral("SELECT * FROM following ORDER BY rowid DESC"));
+}
+QVariantList Library::pending() const {
+    return records(QStringLiteral("SELECT * FROM tasks WHERE state!='ready' ORDER BY rowid"));
+}
+QVariantList Library::media() const {
+    return records(QStringLiteral("SELECT * FROM media ORDER BY rowid DESC"));
+}
+QVariantList Library::mediaFor(int subject) const {
+    return records(QStringLiteral("SELECT * FROM media WHERE subject=? ORDER BY episode DESC"), {subject});
+}
+QVariantMap Library::mediaOne(int subject, int episode) const {
+    return one(records(QStringLiteral("SELECT * FROM media WHERE subject=? AND episode=? ORDER BY rowid DESC LIMIT 1"), {subject, episode}));
+}
+QVariantMap Library::mediaByPath(const QString &path) const {
+    return one(records(QStringLiteral("SELECT * FROM media WHERE path=? AND deleted=0"), {canonicalFile(path)}));
+}
+bool Library::hasEpisode(int subject, int episode) const {
+    return !records(QStringLiteral("SELECT 1 FROM tasks WHERE subject=? AND episode=?"), {subject, episode}).isEmpty();
+}
+bool Library::hasHash(const QString &hash) const {
+    return !records(QStringLiteral("SELECT 1 FROM tasks WHERE hash=?"), {hash}).isEmpty();
+}
+bool Library::putTask(int subject, int episode, const QString &title, const QString &hash) {
+    return execute(QStringLiteral("INSERT INTO tasks VALUES (?,?,?,?, 'queued','')"), {subject, episode, title, hash});
+}
+bool Library::setTaskState(const QString &hash, const QString &state, const QString &detail) {
+    return execute(QStringLiteral("UPDATE tasks SET state=?,detail=? WHERE hash=?"), {state, detail, hash});
+}
+bool Library::imported(const QString &hash, const QString &path) {
+    const auto task = one(records(QStringLiteral("SELECT * FROM tasks WHERE hash=?"), {hash}));
+    const QFileInfo file(path);
+    if (task.isEmpty() || !file.isFile() || !db_.transaction()) return false;
+    const bool success = execute(QStringLiteral(
+        "INSERT INTO media(path,subject,episode,title,managed,file_size,modified) VALUES(?,?,?,?,1,?,?) "
+        "ON CONFLICT(path) DO UPDATE SET deleted=0,cleaning=0,file_size=excluded.file_size,modified=excluded.modified"),
+        {file.canonicalFilePath(), task.value("subject"), task.value("episode"), task.value("title"),
+         file.size(), file.lastModified().toMSecsSinceEpoch()}) && setTaskState(hash, QStringLiteral("ready"));
+    if (success && db_.commit()) return true;
+    db_.rollback();
+    return false;
+}
+bool Library::addExternal(const QString &path) {
+    const QFileInfo file(path);
+    if (!file.isFile()) return false;
+    return execute(QStringLiteral(
+        "INSERT OR IGNORE INTO media(path,subject,episode,title,managed,file_size,modified) VALUES(?,0,0,?,0,?,?)"),
+        {file.canonicalFilePath(), file.completeBaseName(), file.size(), file.lastModified().toMSecsSinceEpoch()});
+}
+bool Library::setProgress(const QString &path, double position) {
+    return execute(QStringLiteral("UPDATE media SET position=? WHERE path=? AND deleted=0"), {position, canonicalFile(path)});
+}
+bool Library::setWatched(const QString &path, bool watched) {
+    if (watched)
+        return execute(QStringLiteral("UPDATE media SET watched=? WHERE path=? AND deleted=0 AND watched=0"), {now(), canonicalFile(path)});
+    return execute(QStringLiteral("UPDATE media SET watched=0 WHERE path=? AND deleted=0"), {canonicalFile(path)});
+}
+bool Library::setKeep(const QString &path, bool keep) {
+    return execute(QStringLiteral("UPDATE media SET keep=? WHERE path=? AND deleted=0"), {keep ? 1 : 0, canonicalFile(path)});
+}
+int Library::cleanup(const QString &root, int days, const QString &activeFile) {
+    const auto boundary = canonicalFile(root);
+    const auto active = canonicalFile(activeFile);
+    const auto candidates = records(QStringLiteral(
+        "SELECT * FROM media WHERE managed=1 AND deleted=0 AND keep=0 AND watched>0 AND watched<=?"),
+        {now() - qint64(qMax(1, days)) * 86400});
+    int count = 0;
+    for (const auto &item : candidates) {
+        const auto row = item.toMap();
+        const auto path = row.value("path").toString();
+        const QFileInfo info(path);
+        const auto canonical = canonicalFile(path);
+        if (!info.exists() && row.value("cleaning").toBool() && inside(QDir::fromNativeSeparators(path), boundary)) {
+            execute(QStringLiteral("UPDATE media SET deleted=1,cleaning=0 WHERE path=?"), {path});
+            ++count;
+            continue;
+        }
+        if (!info.isFile() || info.isSymLink() || canonical == active || !inside(canonical, boundary) ||
+            canonical != QDir::fromNativeSeparators(path) || info.size() != row.value("file_size").toLongLong() ||
+            info.lastModified().toMSecsSinceEpoch() != row.value("modified").toLongLong()) continue;
+        if (!execute(QStringLiteral("UPDATE media SET cleaning=1 WHERE path=?"), {path})) continue;
+        if (QFile::moveToTrash(path)) {
+            execute(QStringLiteral("UPDATE media SET deleted=1,cleaning=0 WHERE path=?"), {path});
+            ++count;
+        } else {
+            execute(QStringLiteral("UPDATE media SET cleaning=0 WHERE path=?"), {path});
+        }
+    }
+    return count;
+}
+bool Library::redownload(int subject, int episode) {
+    auto row = mediaOne(subject, episode);
+    if (row.isEmpty() || (!row.value("deleted").toBool() && QFileInfo::exists(row.value("path").toString())))
+        return false;
+    return execute(QStringLiteral("DELETE FROM tasks WHERE subject=? AND episode=? AND state='ready'"), {subject, episode});
+}
+QVariantMap Library::options() const { return one(records(QStringLiteral("SELECT enabled,days FROM options WHERE id=1"))); }
+bool Library::setOptions(bool enabled, int days) {
+    return execute(QStringLiteral("UPDATE options SET enabled=?,days=? WHERE id=1"), {enabled ? 1 : 0, qBound(1, days, 365)});
+}
+QByteArray Library::cached(const QString &key) const {
+    return one(records(QStringLiteral("SELECT data FROM cache WHERE key=?"), {key})).value("data").toByteArray();
+}
+void Library::cache(const QString &key, const QByteArray &data) {
+    execute(QStringLiteral("INSERT OR REPLACE INTO cache VALUES(?,?)"), {key, data});
+}
