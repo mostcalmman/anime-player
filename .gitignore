@@ -1,0 +1,11 @@
+.deps/
+build/
+dist/
+out/
+CMakeUserPresets.json
+.vs/
+*.user
+*.torrent
+*.fastresume
+*.sqlite*
+*.log
