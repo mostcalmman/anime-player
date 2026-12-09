@@ -74,6 +74,7 @@ private:
         double time;
         int mode;
         int size;
+        int lane;
         QColor color;
         QString text;
     };
@@ -85,6 +86,7 @@ private:
     void updateDuration(double duration);
     void clearMedia();
     void observeSubtitles();
+    void autoloadSubtitles();
     void autoloadDanmaku();
 
     std::shared_ptr<MpvSession> session_;
@@ -101,6 +103,7 @@ private:
     qint64 entryId_ = -1;
     bool ready_ = false;
     bool paused_ = true;
+    bool ended_ = false;
 };
 
 class VideoSurface : public QQuickFramebufferObject {

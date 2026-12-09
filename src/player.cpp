@@ -25,10 +25,20 @@
 #include <initializer_list>
 
 namespace {
+constexpr double commentLifetime = 5.5;
+constexpr int commentLaneCount = 12;
+constexpr int bottomLaneCount = 3;
+
 QString localPath(const QUrl &file) {
     if (!file.isLocalFile()) return {};
     const QFileInfo info(file.toLocalFile());
     return info.isFile() && info.isReadable() ? info.canonicalFilePath() : QString();
+}
+
+bool subtitleFile(const QString &path) {
+    static const QStringList formats{QStringLiteral("ass"), QStringLiteral("ssa"), QStringLiteral("srt"),
+                                     QStringLiteral("vtt"), QStringLiteral("webvtt")};
+    return formats.contains(QFileInfo(path).suffix().toLower());
 }
 
 void *getProcAddress(void *, const char *name) {
@@ -209,6 +219,7 @@ bool Player::open(const QUrl &file, double resumePosition) {
         return false;
     }
     setError({});
+    ended_ = false;
     setReady(false);
     updatePosition(0);
     updateDuration(0);
@@ -237,6 +248,7 @@ bool Player::open(const QUrl &file, double resumePosition) {
 
 void Player::clearMedia() {
     timer_.stop();
+    ended_ = false;
     setReady(false);
     if (!paused_) {
         paused_ = true;
@@ -269,6 +281,10 @@ void Player::stop() {
 }
 
 void Player::setPaused(bool paused) {
+    if (!paused && ended_) {
+        open(QUrl::fromLocalFile(mediaPath_));
+        return;
+    }
     if (mediaPath_.isEmpty() || session_->command({"set", "pause", paused ? "yes" : "no"}) < 0) return;
     if (paused_ != paused) {
         paused_ = paused;
@@ -287,19 +303,20 @@ void Player::setSpeed(double speed) {
 }
 
 void Player::seek(double seconds) {
-    if (!ready_ || !std::isfinite(seconds)) return;
+    if ((!ready_ && !ended_) || !std::isfinite(seconds)) return;
     seconds = std::max(0.0, seconds);
     if (duration_ > 0) seconds = std::min(seconds, duration_);
+    if (ended_) {
+        open(QUrl::fromLocalFile(mediaPath_), seconds);
+        return;
+    }
     session_->command({"seek", QByteArray::number(seconds, 'f', 3), "absolute+exact"});
 }
 
 bool Player::loadSubtitle(const QUrl &file) {
     if (!ready_) return false;
     const auto path = localPath(file);
-    const auto suffix = QFileInfo(path).suffix().toLower();
-    static const QStringList formats{QStringLiteral("ass"), QStringLiteral("ssa"),
-                                     QStringLiteral("srt"), QStringLiteral("vtt"), QStringLiteral("webvtt")};
-    if (path.isEmpty() || !formats.contains(suffix)) {
+    if (path.isEmpty() || !subtitleFile(path)) {
         setError(QStringLiteral("请选择 ASS、SSA、SRT 或 WebVTT 字幕文件"));
         return false;
     }
@@ -355,16 +372,7 @@ void Player::poll() {
         } else if (event->event_id == MPV_EVENT_FILE_LOADED && !mediaPath_.isEmpty()) {
             setReady(true);
             observeSubtitles();
-            const QFileInfo media(mediaPath_);
-            const QStringList formats{QStringLiteral("ass"), QStringLiteral("ssa"), QStringLiteral("srt"),
-                                      QStringLiteral("vtt"), QStringLiteral("webvtt")};
-            for (const auto &format : formats) {
-                QFileInfo subtitle(media.dir().filePath(media.completeBaseName() + u'.' + format));
-                if (subtitle.isFile()) {
-                    loadSubtitle(QUrl::fromLocalFile(subtitle.absoluteFilePath()));
-                    break;
-                }
-            }
+            autoloadSubtitles();
             autoloadDanmaku();
             if (resumePosition_ > 0) seek(resumePosition_);
         } else if (event->event_id == MPV_EVENT_END_FILE && !mediaPath_.isEmpty()) {
@@ -372,6 +380,7 @@ void Player::poll() {
             if (finished->playlist_entry_id != entryId_) continue;
             if (finished->reason == MPV_END_FILE_REASON_EOF) {
                 const auto endedPath = mediaPath_;
+                ended_ = true;
                 setReady(false);
                 if (!paused_) {
                     paused_ = true;
@@ -459,7 +468,7 @@ bool Player::loadDanmaku(const QUrl &file) {
         if (!timeOk || !std::isfinite(time) || time < 0 || mode < 1 || mode > 6) continue;
         bool colorOk = false;
         const auto color = fields[3].toUInt(&colorOk);
-        result.append({time, mode, std::clamp(fields[2].toInt(), 12, 32),
+        result.append({time, mode, std::clamp(fields[2].toInt(), 12, 32), -1,
                        colorOk ? QColor::fromRgb(color & 0xffffff) : QColor(Qt::white), caption});
     }
     if (xml.hasError() || result.isEmpty()) {
@@ -469,10 +478,47 @@ bool Player::loadDanmaku(const QUrl &file) {
     std::stable_sort(result.begin(), result.end(), [](const auto &left, const auto &right) {
         return left.time < right.time;
     });
+    std::array<double, commentLaneCount> available{};
+    std::array<double, bottomLaneCount> bottomAvailable{};
+    for (auto &comment : result) {
+        auto assign = [&comment](auto &lanes) {
+            const auto lane = std::find_if(lanes.begin(), lanes.end(), [&comment](double freeAt) {
+                return freeAt <= comment.time;
+            });
+            if (lane == lanes.end()) return;
+            comment.lane = int(lane - lanes.begin());
+            *lane = comment.time + commentLifetime;
+        };
+        if (comment.mode == 4) assign(bottomAvailable);
+        else assign(available);
+    }
     danmaku_ = std::move(result);
     emit danmakuChanged();
     setError({});
     return true;
+}
+
+void Player::autoloadSubtitles() {
+    const QFileInfo media(mediaPath_);
+    const auto stem = media.completeBaseName();
+    const auto files = media.dir().entryInfoList(QDir::Files | QDir::Readable, QDir::Name);
+    QStringList exact;
+    QStringList languageCompanions;
+    for (const auto &file : files) {
+        if (!subtitleFile(file.fileName())) continue;
+        const auto suffix = file.completeBaseName();
+        if (suffix.compare(stem, Qt::CaseInsensitive) == 0) {
+            exact.append(file.absoluteFilePath());
+        } else if (suffix.startsWith(stem + u'.', Qt::CaseInsensitive)) {
+            languageCompanions.append(file.absoluteFilePath());
+        }
+    }
+    exact.append(languageCompanions);
+    bool first = true;
+    for (const auto &subtitle : exact.sliced(0, std::min<qsizetype>(exact.size(), 12))) {
+        const int result = session_->command({"sub-add", subtitle.toUtf8(), first ? "select" : "auto"});
+        if (result >= 0) first = false;
+    }
 }
 
 void Player::autoloadDanmaku() {
@@ -614,24 +660,18 @@ void DanmakuOverlay::setTimeOffset(double seconds) {
 }
 
 void DanmakuOverlay::paint(QPainter *painter) {
-    if (!player_ || !player_->ready_ || player_->danmaku_.isEmpty() || width() < 80 || height() < 48) return;
-    constexpr double lifetime = 5.5;
+    if (!player_ || !player_->ready_ || player_->danmaku_.isEmpty() || width() < 80 || height() < 90) return;
     constexpr int laneHeight = 34;
-    constexpr int maxLanes = 12;
     const double time = player_->position_ - timeOffset_;
-    const int lanes = std::clamp(int(height() * 0.70) / laneHeight, 1, maxLanes);
-    std::array<bool, maxLanes> occupied{};
+    const int lanes = std::clamp(int(height() * 0.56) / laneHeight, 1, commentLaneCount);
+    const int bottomLanes = std::clamp(int(height() * 0.2) / laneHeight, 1, bottomLaneCount);
     const auto &items = player_->danmaku_;
-    auto entry = std::lower_bound(items.cbegin(), items.cend(), time - lifetime,
+    auto entry = std::lower_bound(items.cbegin(), items.cend(), time - commentLifetime,
                                   [](const auto &item, double start) { return item.time < start; });
     for (; entry != items.cend() && entry->time <= time; ++entry) {
-        int lane = entry->mode == 4 ? lanes - 1 : 0;
-        const int step = entry->mode == 4 ? -1 : 1;
-        while (lane >= 0 && lane < lanes && occupied[size_t(lane)]) lane += step;
-        if (lane < 0 || lane >= lanes) continue;
-        occupied[size_t(lane)] = true;
-
-        const double age = (time - entry->time) / lifetime;
+        const bool bottom = entry->mode == 4;
+        if (entry->lane < 0 || entry->lane >= (bottom ? bottomLanes : lanes)) continue;
+        const double age = (time - entry->time) / commentLifetime;
         auto font = painter->font();
         font.setPixelSize(entry->size);
         font.setBold(true);
@@ -639,9 +679,8 @@ void DanmakuOverlay::paint(QPainter *painter) {
         qreal x = (width() - textWidth) / 2;
         if (entry->mode <= 3) x = width() - age * (width() + textWidth);
         if (entry->mode == 6) x = -textWidth + age * (width() + textWidth);
-        const bool bottom = entry->mode == 4;
-        const qreal y = bottom ? height() - 40 - (lanes - 1 - lane) * laneHeight :
-                                 8 + lane * laneHeight + entry->size;
+        const qreal y = bottom ? height() - 30 - entry->lane * laneHeight :
+                                 8 + entry->lane * laneHeight + entry->size;
         QPainterPath path;
         path.addText(QPointF(x, y), font, entry->text);
         painter->strokePath(path, QPen(QColor(0, 0, 0, 215), 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
