@@ -1,5 +1,6 @@
 #include "catalog.h"
 
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -159,6 +160,9 @@ Catalog::Catalog(QObject *parent) : QObject(parent), network_(this) {}
 void Catalog::calendar(Reply callback) {
     request(httpsUrl(QStringLiteral("api.bgm.tv"), QStringLiteral("/calendar")), {}, 3 * 1024 * 1024, std::move(callback));
 }
+void Catalog::featured(Reply callback) {
+    request(httpsUrl(QStringLiteral("bgm.tv"), QStringLiteral("/anime")), {}, 2 * 1024 * 1024, std::move(callback));
+}
 void Catalog::search(const QString &keyword, Reply callback) {
     auto url = httpsUrl(QStringLiteral("api.bgm.tv"), QStringLiteral("/v0/search/subjects"));
     url.setQuery(QStringLiteral("limit=24"));
@@ -195,8 +199,11 @@ void Catalog::request(const QUrl &url, QByteArray post, qsizetype limit, Reply c
     options.setTransferTimeout(15000);
     options.setMaximumRedirectsAllowed(3);
     options.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
-    options.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AnimePlayer/0.1 (mostcalmman; https://github.com/mostcalmman/anime-player)"));
-    options.setRawHeader("Accept", "application/json, application/rss+xml, application/x-bittorrent, */*");
+    options.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AnimePlayer/%1 (mostcalmman; https://github.com/mostcalmman/anime-player)")
+                      .arg(QCoreApplication::applicationVersion()));
+    const QByteArray accept = url.host() == QStringLiteral("bgm.tv") ? QByteArray("text/html") :
+        QByteArray("application/json, application/rss+xml, application/x-bittorrent, */*");
+    options.setRawHeader("Accept", accept);
     QNetworkReply *reply = nullptr;
     if (post.isEmpty()) {
         reply = network_.get(options);

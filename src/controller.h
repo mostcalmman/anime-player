@@ -16,6 +16,14 @@ class Player;
 class Controller final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList catalog READ catalog NOTIFY catalogChanged)
+    Q_PROPERTY(QVariantList featured READ featured NOTIFY featuredChanged)
+    Q_PROPERTY(QString featuredStatus READ featuredStatus NOTIFY featuredChanged)
+    Q_PROPERTY(bool isCalendar READ isCalendar NOTIFY discoveryChanged)
+    Q_PROPERTY(QString discoveryMode READ discoveryMode NOTIFY discoveryChanged)
+    Q_PROPERTY(QString sortMode READ sortMode NOTIFY discoveryChanged)
+    Q_PROPERTY(QVariantMap discoveryFilters READ discoveryFilters NOTIFY discoveryChanged)
+    Q_PROPERTY(QString filterError READ filterError NOTIFY discoveryChanged)
+    Q_PROPERTY(bool discoveryEnriching READ discoveryEnriching NOTIFY discoveryChanged)
     Q_PROPERTY(QVariantList follows READ follows NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList media READ media NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList tasks READ tasks NOTIFY libraryChanged)
@@ -33,6 +41,14 @@ public:
     void setWindow(QWindow *window);
     QString storageError() const { return library_.error(); }
     QVariantList catalog() const { return cards_; }
+    QVariantList featured() const { return featured_; }
+    QString featuredStatus() const { return featuredStatus_; }
+    bool isCalendar() const { return calendarMode_; }
+    QString discoveryMode() const { return discoveryMode_; }
+    QString sortMode() const { return sortMode_; }
+    QVariantMap discoveryFilters() const { return discoveryFilters_; }
+    QString filterError() const { return filterError_; }
+    bool discoveryEnriching() const { return pendingMetadata_ > 0 || !metadataQueue_.isEmpty(); }
     QVariantList follows() const;
     QVariantList media() const;
     QVariantList tasks() const;
@@ -47,6 +63,9 @@ public:
 
     Q_INVOKABLE void showCalendar();
     Q_INVOKABLE void search(const QString &keyword);
+    Q_INVOKABLE void setDiscoveryMode(const QString &mode);
+    Q_INVOKABLE void setSortMode(const QString &mode);
+    Q_INVOKABLE void setDiscoveryFilters(const QVariantMap &filters);
     Q_INVOKABLE void openSubject(const QVariantMap &card);
     Q_INVOKABLE void toggleFollow();
     Q_INVOKABLE void refresh();
@@ -64,6 +83,8 @@ public:
 
 signals:
     void catalogChanged();
+    void featuredChanged();
+    void discoveryChanged();
     void libraryChanged();
     void detailChanged();
     void statusChanged();
@@ -73,6 +94,11 @@ private:
     void setNotice(const QString &text);
     void notifyLibrary();
     void requestCards(const QString &key, bool calendar, const QString &keyword = {});
+    void arrangeCards();
+    void saveDiscoveryOptions();
+    void prepareMetadata();
+    void fetchMoreMetadata();
+    void refreshFeatured();
     void updateEpisodes(int subject, std::function<void(EpisodeList, QString)> callback);
     void queueSource(const QVariantMap &card);
     void pollNext();
@@ -91,6 +117,23 @@ private:
     QSystemTrayIcon tray_;
     QPointer<QWindow> window_;
     QVariantList cards_;
+    QVariantList rawCards_;
+    QVariantList featured_;
+    QString featuredStatus_;
+    QString discoveryMode_ = QStringLiteral("grid");
+    QString sortMode_ = QStringLiteral("popularity");
+    QVariantMap discoveryFilters_;
+    QString filterError_;
+    bool calendarMode_ = true;
+    bool featuredLoading_ = false;
+    QDateTime featuredLastAttempt_;
+    QDateTime featuredUpdated_;
+    QHash<int, QVariantMap> metadata_;
+    QSet<int> metadataRequested_;
+    QHash<int, QDateTime> metadataRetryAfter_;
+    QQueue<int> metadataQueue_;
+    int pendingMetadata_ = 0;
+    QTimer discoveryUpdate_;
     QVariantMap detail_;
     EpisodeList currentEpisodes_;
     QHash<int, QString> sourceStatus_;

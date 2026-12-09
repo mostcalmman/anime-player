@@ -52,9 +52,81 @@ ApplicationWindow {
     property string searchTerm: ""
     property bool showDanmaku: true
     property real danmakuOffset: 0
-    readonly property var spotlight: !app.loading && app.catalog && app.catalog.length > 0 ? app.catalog[0] : ({})
+    property bool filtersOpen: false
+    readonly property bool homeDiscovery: route === "discover" && !searchActive && app.isCalendar
     readonly property bool isFullscreen: visibility === Window.FullScreen
     readonly property var coverPalettes: [["#393150", "#20192d"], ["#2e3c56", "#181e32"], ["#394b4e", "#1a292d"], ["#4a3b52", "#2a1b30"], ["#4c3d4b", "#2f1e2d"]]
+    readonly property var weekdays: ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    readonly property var sortValues: ["popularity", "score", "name"]
+    readonly property var matchValues: ["不限", "包含", "排除"]
+    readonly property var discoveryEntries: route !== "discover" || app.loading ? [] : (app.catalog || [])
+    readonly property bool scheduleView: homeDiscovery && app.discoveryMode === "schedule"
+
+    function coverUrl(artwork, prefetch) {
+        const prefix = "image://covers/";
+        if (artwork && artwork.startsWith(prefix)) {
+            const id = artwork.slice(prefix.length).replace(/^near\//, "");
+            return prefix + (prefetch ? "near/" : "") + id;
+        }
+        if (/^https?:\/\//i.test(artwork))
+            return prefix + (prefetch ? "near/" : "") + encodeURIComponent(artwork);
+        return artwork || "";
+    }
+
+    function weekdayLabel(entry) {
+        const weekday = Number(entry.weekday);
+        return weekday >= 1 && weekday <= 7 ? weekdays[weekday] : (entry.weekday || entry.day || "");
+    }
+
+    function scheduleGroups(cards) {
+        const groupList = [];
+        const indices = Object.create(null);
+        for (const card of cards) {
+            const name = card.section || card.date || weekdayLabel(card) || "待定";
+            if (indices[name] === undefined) {
+                indices[name] = groupList.length;
+                groupList.push({
+                    title: name,
+                    entries: []
+                });
+            }
+            groupList[indices[name]].entries.push(card);
+        }
+        return groupList;
+    }
+
+    function filterValues() {
+        const options = app.discoveryFilters || ({});
+        return {
+            tv: Number(options.tv || 0),
+            movie: Number(options.movie || 0),
+            ova: Number(options.ova || 0),
+            japanese: Number(options.japanese || 0),
+            chinese: Number(options.chinese || 0),
+            patternMode: Number(options.patternMode || 0),
+            pattern: options.pattern || ""
+        };
+    }
+
+    function setFacet(key, mode) {
+        const options = filterValues();
+        options[key] = mode;
+        app.setDiscoveryFilters(options);
+    }
+
+    function applyTitleFilter(mode, pattern) {
+        const options = filterValues();
+        options.patternMode = mode;
+        options.pattern = pattern;
+        app.setDiscoveryFilters(options);
+    }
+
+    function activeFilterCount() {
+        const options = filterValues();
+        return [options.tv, options.movie, options.ova, options.japanese, options.chinese].filter(function (value) {
+            return value > 0;
+        }).length + (options.patternMode > 0 && options.pattern.length > 0 ? 1 : 0);
+    }
 
     onClosing: function (close) {
         close.accepted = !app.suspendWindow();
@@ -219,6 +291,48 @@ ApplicationWindow {
         }
     }
 
+    component DiscoverySelect: ComboBox {
+        id: selector
+        implicitHeight: 36
+        font.pixelSize: 12
+        contentItem: Text {
+            leftPadding: 10
+            rightPadding: 26
+            text: selector.displayText
+            color: selector.enabled ? shell.paletteText : shell.paletteFaint
+            font: selector.font
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        indicator: Label {
+            x: selector.width - width - 10
+            y: (selector.height - height) / 2
+            text: "⌄"
+            color: selector.activeFocus ? shell.paletteAccent : shell.paletteMuted
+            font.pixelSize: 13
+        }
+        background: Rectangle {
+            radius: 6
+            color: selector.hovered || selector.popup.visible ? shell.paletteRaised : shell.palettePanel
+            border.color: selector.activeFocus ? shell.paletteAccent : shell.paletteStroke
+        }
+    }
+
+    component FacetSelect: DiscoverySelect {
+        id: facetChoice
+        required property string facetKey
+        required property string facetName
+        objectName: "discoveryFacet-" + facetKey
+        Layout.preferredWidth: 110
+        model: shell.matchValues
+        currentIndex: shell.filterValues()[facetKey]
+        displayText: facetName + " · " + shell.matchValues[currentIndex]
+        Accessible.name: facetName + "筛选"
+        onActivated: function (index) {
+            shell.setFacet(facetKey, index);
+        }
+    }
+
     component NavigationItem: Button {
         id: nav
         required property string iconText
@@ -266,6 +380,7 @@ ApplicationWindow {
         property string artwork: ""
         property string caption: ""
         property bool visibleFrame: true
+        property bool prefetchArtwork: false
         readonly property bool maskArtwork: GraphicsInfo.api !== GraphicsInfo.Software
         readonly property int coverTone: caption.length > 0 ? (caption.length + caption.charCodeAt(0)) % shell.coverPalettes.length : 0
         radius: 7
@@ -299,8 +414,9 @@ ApplicationWindow {
             id: cover
             anchors.fill: parent
             anchors.margins: poster.visibleFrame ? 1 : 0
-            source: poster.artwork
+            source: shell.coverUrl(poster.artwork, poster.prefetchArtwork)
             asynchronous: true
+            retainWhileLoading: true
             fillMode: Image.PreserveAspectCrop
             sourceSize.width: Math.round(width * Screen.devicePixelRatio)
             visible: status === Image.Ready && !poster.maskArtwork
@@ -328,7 +444,10 @@ ApplicationWindow {
         id: card
         required property var entry
         property bool loadArtwork: true
-        implicitHeight: Math.round(width * 1.36) + 62
+        property bool prefetchArtwork: false
+        property bool compact: false
+        property string secondaryText: entry.state || shell.weekdayLabel(entry)
+        implicitHeight: Math.round(width * 1.36) + (compact ? 35 : 62)
         padding: 0
         focusPolicy: Qt.TabFocus
         Accessible.name: entry.title || "番剧详情"
@@ -345,6 +464,7 @@ ApplicationWindow {
                 Layout.preferredHeight: Math.round(card.width * 1.36)
                 artwork: card.loadArtwork ? card.entry.image || "" : ""
                 caption: card.entry.title || ""
+                prefetchArtwork: card.prefetchArtwork
                 Rectangle {
                     visible: Number(card.entry.score) > 0
                     anchors.top: parent.top
@@ -373,7 +493,7 @@ ApplicationWindow {
                 Layout.rightMargin: 3
                 text: card.entry.title || "未命名作品"
                 color: shell.paletteText
-                font.pixelSize: 14
+                font.pixelSize: card.compact ? 12 : 14
                 font.bold: true
                 elide: Text.ElideRight
             }
@@ -381,7 +501,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.leftMargin: 3
                 Layout.rightMargin: 3
-                text: card.entry.state || card.entry.day || card.entry.weekday || ""
+                text: card.secondaryText
                 visible: text.length > 0
             }
             Item {
@@ -389,6 +509,37 @@ ApplicationWindow {
             }
         }
         onClicked: shell.subject(entry)
+    }
+
+    component CatalogShelf: GridLayout {
+        id: grid
+        required property var entries
+        required property real shelfWidth
+        required property real topOnPage
+        required property real viewportTop
+        required property real viewportHeight
+        property bool showWeekday: true
+        columnSpacing: 15
+        rowSpacing: 8
+        columns: Math.min(7, Math.max(2, Math.floor((shelfWidth + columnSpacing) / 158)))
+        readonly property real cardWidth: Math.floor((shelfWidth - (columns - 1) * columnSpacing) / columns)
+        Repeater {
+            model: grid.entries
+            delegate: PosterCard {
+                required property var modelData
+                required property int index
+                readonly property real rowY: grid.topOnPage + Math.floor(index / grid.columns) * (implicitHeight + grid.rowSpacing)
+                readonly property bool visibleRow: rowY + implicitHeight >= grid.viewportTop && rowY <= grid.viewportTop + grid.viewportHeight
+                readonly property bool nearRow: rowY > grid.viewportTop + grid.viewportHeight && rowY <= grid.viewportTop + grid.viewportHeight + implicitHeight + grid.rowSpacing
+                Layout.preferredWidth: grid.cardWidth
+                Layout.minimumWidth: grid.cardWidth
+                Layout.maximumWidth: grid.cardWidth
+                entry: modelData
+                secondaryText: entry.state || (grid.showWeekday ? shell.weekdayLabel(entry) : "")
+                loadArtwork: visibleRow || nearRow
+                prefetchArtwork: nearRow
+            }
+        }
     }
 
     component EmptyState: Rectangle {
@@ -681,11 +832,15 @@ ApplicationWindow {
                         contentWidth: availableWidth
                         contentHeight: browseColumn.implicitHeight
                         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                        readonly property real viewportTop: contentItem ? contentItem.contentY || 0 : 0
+                        readonly property real shelfWidth: Math.max(260, availableWidth - 60)
+                        readonly property var followed: visible && shell.route === "following" ? app.follows : []
+                        readonly property var featuredCards: visible && shell.homeDiscovery ? app.featured || [] : []
 
                         ColumnLayout {
                             id: browseColumn
                             width: browseScroll.availableWidth
-                            spacing: 16
+                            spacing: 14
 
                             Item {
                                 Layout.preferredHeight: 11
@@ -697,7 +852,7 @@ ApplicationWindow {
                                 Layout.rightMargin: 30
                                 Label {
                                     Layout.fillWidth: true
-                                    text: shell.route === "following" ? "我的追番" : shell.searchActive ? "搜索结果" : "本周新番"
+                                    text: shell.route === "following" ? "我的追番" : shell.searchActive ? "搜索结果" : "发现"
                                     color: shell.paletteText
                                     font.bold: true
                                     font.pixelSize: 26
@@ -721,91 +876,321 @@ ApplicationWindow {
                             }
 
                             Rectangle {
-                                id: hero
+                                id: featuredPanel
+                                objectName: "discoveryFeatured"
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 30
                                 Layout.rightMargin: 30
-                                Layout.preferredHeight: 192
-                                visible: shell.route === "discover" && !shell.searchActive && !!shell.spotlight.id
-                                radius: 11
-                                clip: true
-                                gradient: Gradient {
-                                    orientation: Gradient.Horizontal
-                                    GradientStop {
-                                        position: 0
-                                        color: "#292139"
-                                    }
-                                    GradientStop {
-                                        position: 1
-                                        color: "#1e1c2c"
-                                    }
-                                }
+                                Layout.preferredHeight: featuredContent.implicitHeight + 26
+                                visible: shell.homeDiscovery
+                                radius: 10
+                                color: "#211d2d"
                                 border.color: "#3a304a"
-                                Image {
+
+                                ColumnLayout {
+                                    id: featuredContent
+                                    anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    width: parent.width * 0.62
-                                    source: hero.visible ? shell.spotlight.image || "" : ""
-                                    fillMode: Image.PreserveAspectCrop
-                                    opacity: 0.22
-                                    asynchronous: true
-                                }
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: hero.radius
-                                    gradient: Gradient {
-                                        orientation: Gradient.Horizontal
-                                        GradientStop {
-                                            position: 0
-                                            color: "#292139"
-                                        }
-                                        GradientStop {
-                                            position: 0.46
-                                            color: "#ef262034"
-                                        }
-                                        GradientStop {
-                                            position: 1
-                                            color: "#24262034"
-                                        }
-                                    }
-                                }
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.margins: 16
-                                    spacing: 20
-                                    ColumnLayout {
+                                    anchors.leftMargin: 13
+                                    anchors.rightMargin: 13
+                                    anchors.topMargin: 13
+                                    spacing: 8
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        Layout.alignment: Qt.AlignVCenter
-                                        spacing: 9
+                                        spacing: 5
                                         Label {
                                             Layout.fillWidth: true
-                                            text: shell.spotlight.title || ""
-                                            font.pixelSize: 25
-                                            font.bold: true
+                                            text: "注目动画"
                                             color: shell.paletteText
-                                            elide: Text.ElideRight
-                                        }
-                                        Caption {
-                                            Layout.fillWidth: true
-                                            text: shell.spotlight.summary || ""
-                                            visible: text.length > 0
-                                            font.pixelSize: 13
-                                            wrapMode: Text.Wrap
-                                            maximumLineCount: 2
+                                            font.bold: true
+                                            font.pixelSize: 17
                                         }
                                         Action {
-                                            text: "查看详情"
-                                            primary: true
-                                            onClicked: shell.subject(shell.spotlight)
+                                            visible: recommendations.contentWidth > recommendations.width
+                                            text: "‹"
+                                            quiet: true
+                                            enabled: recommendations.contentX > 0
+                                            Accessible.name: "上一组注目动画"
+                                            onClicked: recommendations.contentX = Math.max(0, recommendations.contentX - recommendations.width * 0.65)
+                                        }
+                                        Action {
+                                            visible: recommendations.contentWidth > recommendations.width
+                                            text: "›"
+                                            quiet: true
+                                            enabled: recommendations.contentX + recommendations.width < recommendations.contentWidth - 1
+                                            Accessible.name: "下一组注目动画"
+                                            onClicked: recommendations.contentX = Math.min(recommendations.contentWidth - recommendations.width, recommendations.contentX + recommendations.width * 0.65)
                                         }
                                     }
-                                    Poster {
-                                        Layout.fillHeight: true
-                                        Layout.preferredWidth: 110
-                                        artwork: hero.visible ? shell.spotlight.image || "" : ""
-                                        caption: shell.spotlight.title || ""
+                                    Caption {
+                                        Layout.fillWidth: true
+                                        text: app.featuredStatus || (recommendations.count === 0 ? "暂无推荐" : "")
+                                        visible: text.length > 0
                                     }
+                                    ListView {
+                                        id: recommendations
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 185
+                                        visible: count > 0
+                                        orientation: ListView.Horizontal
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        clip: true
+                                        spacing: 10
+                                        cacheBuffer: 122
+                                        model: browseScroll.featuredCards
+                                        delegate: PosterCard {
+                                            id: recommended
+                                            required property var modelData
+                                            required property int index
+                                            readonly property real tileX: index * (width + recommendations.spacing)
+                                            readonly property real topInPage: featuredPanel.y + featuredContent.y + recommendations.y
+                                            readonly property real viewRight: recommendations.contentX + recommendations.width
+                                            readonly property bool panelVisible: topInPage + height >= browseScroll.viewportTop && topInPage <= browseScroll.viewportTop + browseScroll.height
+                                            readonly property bool panelNear: topInPage > browseScroll.viewportTop + browseScroll.height && topInPage <= browseScroll.viewportTop + browseScroll.height + height
+                                            readonly property bool horizontalVisible: tileX + width >= recommendations.contentX && tileX <= viewRight
+                                            readonly property bool horizontalNear: tileX > viewRight && tileX <= viewRight + width + recommendations.spacing
+                                            width: 110
+                                            height: implicitHeight
+                                            compact: true
+                                            secondaryText: ""
+                                            entry: modelData
+                                            loadArtwork: (panelVisible && (horizontalVisible || horizontalNear)) || (panelNear && horizontalVisible)
+                                            prefetchArtwork: !panelVisible || !horizontalVisible
+                                        }
+                                    }
+                                }
+                            }
+
+                            Label {
+                                visible: shell.homeDiscovery
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 30
+                                Layout.rightMargin: 30
+                                text: "本周新番"
+                                color: shell.paletteText
+                                font.bold: true
+                                font.pixelSize: 20
+                            }
+
+                            RowLayout {
+                                visible: shell.route === "discover"
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 30
+                                Layout.rightMargin: 30
+                                spacing: 8
+
+                                Rectangle {
+                                    visible: shell.homeDiscovery
+                                    implicitWidth: modeSwitch.implicitWidth + 8
+                                    implicitHeight: modeSwitch.implicitHeight + 8
+                                    radius: 8
+                                    border.color: shell.paletteStroke
+                                    color: shell.paletteSidebar
+                                    RowLayout {
+                                        id: modeSwitch
+                                        anchors.centerIn: parent
+                                        spacing: 3
+                                        Action {
+                                            objectName: "discoveryGridMode"
+                                            text: "网格"
+                                            primary: app.discoveryMode !== "schedule"
+                                            quiet: true
+                                            onClicked: app.setDiscoveryMode("grid")
+                                        }
+                                        Action {
+                                            objectName: "discoveryScheduleMode"
+                                            text: "追番模式"
+                                            primary: app.discoveryMode === "schedule"
+                                            quiet: true
+                                            onClicked: app.setDiscoveryMode("schedule")
+                                        }
+                                    }
+                                }
+
+                                DiscoverySelect {
+                                    objectName: "discoverySort"
+                                    Layout.preferredWidth: 115
+                                    model: ["按热度", "按评分", "按名称"]
+                                    currentIndex: Math.max(0, shell.sortValues.indexOf(app.sortMode))
+                                    Accessible.name: "番剧排序"
+                                    onActivated: function (index) {
+                                        app.setSortMode(shell.sortValues[index]);
+                                    }
+                                }
+
+                                Action {
+                                    objectName: "discoveryShowFilters"
+                                    readonly property int count: shell.activeFilterCount()
+                                    text: count > 0 ? "筛选 · " + count : "筛选"
+                                    primary: shell.filtersOpen
+                                    onClicked: shell.filtersOpen = !shell.filtersOpen
+                                }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                }
+                            }
+
+                            Rectangle {
+                                id: optionsPanel
+                                visible: shell.route === "discover" && shell.filtersOpen
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 30
+                                Layout.rightMargin: 30
+                                Layout.preferredHeight: filterInputs.implicitHeight + 24
+                                radius: 8
+                                color: shell.paletteSidebar
+                                border.color: shell.paletteStroke
+
+                                ColumnLayout {
+                                    id: filterInputs
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.margins: 12
+                                    spacing: 7
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Caption {
+                                            Layout.preferredWidth: 55
+                                            text: "类型"
+                                        }
+                                        Repeater {
+                                            model: [
+                                                {
+                                                    key: "tv",
+                                                    name: "TV"
+                                                },
+                                                {
+                                                    key: "movie",
+                                                    name: "剧场版"
+                                                },
+                                                {
+                                                    key: "ova",
+                                                    name: "OVA"
+                                                }
+                                            ]
+                                            delegate: FacetSelect {
+                                                required property var modelData
+                                                facetKey: modelData.key
+                                                facetName: modelData.name
+                                            }
+                                        }
+                                        Item {
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Caption {
+                                            Layout.preferredWidth: 55
+                                            text: "地区"
+                                        }
+                                        Repeater {
+                                            model: [
+                                                {
+                                                    key: "japanese",
+                                                    name: "日本"
+                                                },
+                                                {
+                                                    key: "chinese",
+                                                    name: "中国"
+                                                }
+                                            ]
+                                            delegate: FacetSelect {
+                                                required property var modelData
+                                                facetKey: modelData.key
+                                                facetName: modelData.name
+                                            }
+                                        }
+                                        Item {
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Caption {
+                                            Layout.preferredWidth: 55
+                                            text: "标题正则"
+                                        }
+                                        DiscoverySelect {
+                                            id: patternMode
+                                            objectName: "discoveryPatternMode"
+                                            Layout.preferredWidth: 92
+                                            model: shell.matchValues
+                                            currentIndex: shell.filterValues().patternMode
+                                            Accessible.name: "标题正则匹配方式"
+                                            onActivated: function (index) {
+                                                if (index === 0)
+                                                    shell.applyTitleFilter(0, "");
+                                                else
+                                                    patternField.forceActiveFocus();
+                                            }
+                                        }
+                                        TextField {
+                                            id: patternField
+                                            objectName: "discoveryPattern"
+                                            Layout.fillWidth: true
+                                            text: shell.filterValues().pattern
+                                            placeholderText: "例如 剧场版|总集篇"
+                                            selectByMouse: true
+                                            enabled: patternMode.currentIndex > 0
+                                            maximumLength: 128
+                                            onAccepted: shell.applyTitleFilter(patternMode.currentIndex, text)
+                                        }
+                                        Action {
+                                            text: "应用"
+                                            enabled: patternMode.currentIndex > 0
+                                            onClicked: shell.applyTitleFilter(patternMode.currentIndex, patternField.text)
+                                        }
+                                        Action {
+                                            text: "重置"
+                                            quiet: true
+                                            onClicked: {
+                                                patternField.clear();
+                                                app.setDiscoveryFilters({
+                                                    tv: 0,
+                                                    movie: 0,
+                                                    ova: 0,
+                                                    japanese: 0,
+                                                    chinese: 0,
+                                                    patternMode: 0,
+                                                    pattern: ""
+                                                });
+                                            }
+                                        }
+                                    }
+
+                                    Caption {
+                                        Layout.fillWidth: true
+                                        text: app.filterError || ""
+                                        visible: text.length > 0
+                                        elide: Text.ElideNone
+                                        wrapMode: Text.Wrap
+                                        color: shell.paletteWarning
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                visible: shell.route === "discover" && (shell.scheduleView || app.discoveryEnriching)
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 30
+                                Layout.rightMargin: 30
+                                Caption {
+                                    Layout.fillWidth: true
+                                    text: shell.scheduleView ? "日期按 Bangumi 周表换算" : ""
+                                }
+                                Caption {
+                                    text: app.discoveryEnriching ? "正在补全番剧分类" : ""
+                                    visible: text.length > 0
                                 }
                             }
 
@@ -813,37 +1198,66 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 30
                                 Layout.rightMargin: 30
-                                visible: shelf.count === 0
+                                visible: shell.route === "following" ? browseScroll.followed.length === 0 : shell.discoveryEntries.length === 0
                                 iconText: shell.route === "following" ? "▤" : "◈"
-                                heading: app.loading && shell.route === "discover" ? "正在加载" : shell.route === "following" ? "暂无追番" : shell.searchActive ? "未找到番剧" : "暂无放送数据"
-                                message: app.loading && shell.route === "discover" ? "" : shell.route === "following" ? "在番剧详情添加追番。" : shell.searchActive ? "试试作品原名或简称。" : "可以刷新列表或直接搜索作品。"
+                                heading: shell.route === "following" ? "暂无追番" : app.loading ? "正在加载" : app.discoveryEnriching ? "正在补全番剧分类" : shell.searchActive ? "未找到番剧" : "暂无符合条件的番剧"
+                                message: shell.route === "following" ? "在番剧详情添加追番。" : app.loading || app.discoveryEnriching ? "" : shell.activeFilterCount() > 0 ? "可调整筛选条件。" : shell.searchActive ? "试试作品原名或简称。" : "可以刷新列表或直接搜索作品。"
                             }
 
-                            GridLayout {
+                            CatalogShelf {
                                 id: cardGrid
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 30
                                 Layout.rightMargin: 30
-                                columnSpacing: 15
-                                rowSpacing: 8
-                                readonly property real shelfWidth: Math.max(260, browseScroll.availableWidth - 60)
-                                columns: Math.min(7, Math.max(2, Math.floor((shelfWidth + columnSpacing) / 158)))
-                                readonly property real cardWidth: Math.floor((shelfWidth - (columns - 1) * columnSpacing) / columns)
+                                visible: !shell.scheduleView && entries.length > 0
+                                entries: !browseScroll.visible || shell.scheduleView ? [] : shell.route === "following" ? browseScroll.followed : shell.discoveryEntries
+                                shelfWidth: browseScroll.shelfWidth
+                                topOnPage: y
+                                viewportTop: browseScroll.viewportTop
+                                viewportHeight: browseScroll.height
+                            }
+
+                            ColumnLayout {
+                                id: grouped
+                                objectName: "discoverySchedule"
+                                visible: shell.scheduleView
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 30
+                                Layout.rightMargin: 30
+                                spacing: 11
+
                                 Repeater {
-                                    id: shelf
-                                    model: !browseScroll.visible ? [] : shell.route === "following" ? app.follows : app.loading ? [] : app.catalog
-                                    delegate: PosterCard {
+                                    model: shell.scheduleView ? shell.scheduleGroups(shell.discoveryEntries) : []
+                                    delegate: ColumnLayout {
+                                        id: section
                                         required property var modelData
-                                        required property int index
-                                        readonly property real rowY: cardGrid.y + Math.floor(index / cardGrid.columns) * (implicitHeight + cardGrid.rowSpacing)
-                                        Layout.preferredWidth: cardGrid.cardWidth
-                                        Layout.minimumWidth: cardGrid.cardWidth
-                                        Layout.maximumWidth: cardGrid.cardWidth
-                                        entry: modelData
-                                        loadArtwork: {
-                                            const flickable = browseScroll.contentItem;
-                                            const scrollY = flickable ? flickable.contentY || 0 : 0;
-                                            return rowY + implicitHeight >= scrollY - 240 && rowY <= scrollY + browseScroll.height + 240;
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 12
+                                            Label {
+                                                text: section.modelData.title
+                                                color: shell.paletteAccent
+                                                font.bold: true
+                                                font.pixelSize: 15
+                                            }
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                implicitHeight: 1
+                                                color: shell.paletteStroke
+                                            }
+                                        }
+
+                                        CatalogShelf {
+                                            id: sectionGrid
+                                            Layout.fillWidth: true
+                                            entries: section.modelData.entries
+                                            shelfWidth: browseScroll.shelfWidth
+                                            topOnPage: grouped.y + section.y + y
+                                            viewportTop: browseScroll.viewportTop
+                                            viewportHeight: browseScroll.height
+                                            showWeekday: false
                                         }
                                     }
                                 }

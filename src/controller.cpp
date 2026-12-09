@@ -1,4 +1,6 @@
 #include "controller.h"
+#include "discovery.h"
+#include "featured.h"
 #include "player.h"
 
 #include <QApplication>
@@ -16,29 +18,6 @@
 #include <cmath>
 
 namespace {
-QVariantList decodeCards(const QByteArray &data, bool calendar) {
-    const auto parsed = QJsonDocument::fromJson(data);
-    QJsonArray entries;
-    if (calendar) {
-        for (const auto &day : parsed.array()) {
-            for (const auto &entry : day.toObject().value("items").toArray()) entries.append(entry);
-        }
-    } else {
-        entries = parsed.object().value("data").toArray();
-    }
-    QVariantList rows;
-    QSet<int> seen;
-    for (const auto &entry : entries) {
-        const auto card = subjectCard(entry.toObject());
-        const auto id = card.value("id").toInt();
-        if (id > 0 && !seen.contains(id)) {
-            seen.insert(id);
-            rows.append(card);
-        }
-    }
-    return rows;
-}
-
 QList<Episode> decodeEpisodes(const QByteArray &data) {
     QList<Episode> result;
     const auto episodes = QJsonDocument::fromJson(data).object().value("data").toArray();
@@ -73,6 +52,19 @@ Controller::Controller(QString dataDirectory, Player *player, bool schedule, QOb
     : QObject(parent), directory_(std::move(dataDirectory)), player_(player),
       library_(QDir(directory_).filePath(QStringLiteral("library.sqlite"))),
       downloader_(QDir(directory_).filePath(QStringLiteral("torrents")), QDir(directory_).filePath(QStringLiteral("media"))) {
+    const auto discover = QJsonDocument::fromJson(library_.cached(QStringLiteral("discovery:settings"))).object();
+    const auto mode = discover.value("mode").toString();
+    if (mode == QStringLiteral("schedule")) discoveryMode_ = mode;
+    const auto sort = discover.value("sort").toString();
+    if (sort == QStringLiteral("score") || sort == QStringLiteral("name")) sortMode_ = sort;
+    discoveryFilters_ = discover.value("filters").toObject().toVariantMap();
+    const auto shelf = QJsonDocument::fromJson(library_.cached(QStringLiteral("featured:anime"))).object();
+    featured_ = shelf.value("items").toArray().toVariantList();
+    featuredUpdated_ = QDateTime::fromString(shelf.value("time").toString(), Qt::ISODate);
+    if (!featured_.isEmpty()) featuredStatus_ = QStringLiteral("官网近 30 日标记");
+    discoveryUpdate_.setSingleShot(true);
+    discoveryUpdate_.setInterval(180);
+    connect(&discoveryUpdate_, &QTimer::timeout, this, &Controller::arrangeCards);
     scheduler_.setInterval(30 * 60 * 1000);
     connect(&scheduler_, &QTimer::timeout, this, [this] { refresh(); cleanNow(); });
     if (schedule) scheduler_.start();
@@ -230,7 +222,37 @@ bool Controller::isFollowing() const {
 bool Controller::cleanupEnabled() const { return library_.options().value("enabled").toBool(); }
 int Controller::keepDays() const { return library_.options().value("days", 7).toInt(); }
 
-void Controller::showCalendar() { requestCards(QStringLiteral("calendar"), true); }
+void Controller::showCalendar() {
+    requestCards(QStringLiteral("calendar"), true);
+    refreshFeatured();
+}
+void Controller::refreshFeatured() {
+    const auto now = QDateTime::currentDateTimeUtc();
+    if (featuredLoading_ || (featuredUpdated_.isValid() && featuredUpdated_.secsTo(now) >= 0 &&
+                              featuredUpdated_.secsTo(now) < 30 * 60)) return;
+    if (featuredLastAttempt_.isValid() && featuredLastAttempt_.secsTo(now) >= 0 &&
+        featuredLastAttempt_.secsTo(now) < 60) return;
+    featuredLastAttempt_ = now;
+    featuredLoading_ = true;
+    if (featured_.isEmpty()) featuredStatus_ = QStringLiteral("正在读取官网");
+    emit featuredChanged();
+    catalog_.featured([this](QByteArray html, const QString &error) {
+        featuredLoading_ = false;
+        const auto cards = error.isEmpty() ? parseFeaturedAnime(html) : QVariantList{};
+        if (cards.isEmpty()) {
+            featuredStatus_ = featured_.isEmpty() ? QStringLiteral("暂时无法读取官网榜单")
+                                                 : QStringLiteral("官网暂不可用 · 显示上次保存");
+        } else {
+            featured_ = cards;
+            featuredUpdated_ = QDateTime::currentDateTimeUtc();
+            featuredStatus_ = QStringLiteral("官网近 30 日标记");
+            const QJsonObject cache{{"time", featuredUpdated_.toString(Qt::ISODate)},
+                                    {"items", QJsonArray::fromVariantList(featured_)}};
+            library_.cache(QStringLiteral("featured:anime"), QJsonDocument(cache).toJson(QJsonDocument::Compact));
+        }
+        emit featuredChanged();
+    });
+}
 void Controller::search(const QString &keyword) {
     const auto input = keyword.trimmed().left(120);
     if (input.isEmpty()) { showCalendar(); return; }
@@ -238,12 +260,12 @@ void Controller::search(const QString &keyword) {
 }
 void Controller::requestCards(const QString &key, bool calendar, const QString &keyword) {
     const auto request = ++cardRequest_;
+    calendarMode_ = calendar;
     loading_ = true;
     const auto cached = library_.cached(key);
-    if (!cached.isEmpty()) {
-        cards_ = decodeCards(cached, calendar);
-        emit catalogChanged();
-    }
+    rawCards_ = decodeDiscoveryCards(cached, calendar);
+    arrangeCards();
+    prepareMetadata();
     emit statusChanged();
     auto callback = [this, key, request, calendar](QByteArray bytes, QString problem) {
         if (problem.isEmpty() && QJsonDocument::fromJson(bytes).isNull()) problem = QStringLiteral("数据格式无法识别");
@@ -251,18 +273,122 @@ void Controller::requestCards(const QString &key, bool calendar, const QString &
         if (request != cardRequest_) return;
         loading_ = false;
         if (problem.isEmpty()) {
-            cards_ = decodeCards(bytes, calendar);
-            setNotice(cards_.isEmpty() ? QStringLiteral("这次没有找到结果") : QString());
+            rawCards_ = decodeDiscoveryCards(bytes, calendar);
+            setNotice(rawCards_.isEmpty() ? QStringLiteral("这次没有找到结果") : QString());
         } else {
             const auto stored = library_.cached(key);
-            cards_ = decodeCards(stored, calendar);
+            rawCards_ = decodeDiscoveryCards(stored, calendar);
             setNotice(stored.isEmpty() ? QStringLiteral("番剧接口当前不可用 · ") + problem
                                        : QStringLiteral("正在显示上次保存的番剧列表"));
         }
-        emit catalogChanged();
+        arrangeCards();
+        prepareMetadata();
     };
     if (calendar) catalog_.calendar(std::move(callback));
     else catalog_.search(keyword, std::move(callback));
+}
+
+void Controller::arrangeCards() {
+    auto rows = rawCards_;
+    for (auto &value : rows) {
+        auto row = value.toMap();
+        const auto id = row.value("id").toInt();
+        if (const auto found = metadata_.constFind(id); found != metadata_.cend()) {
+            for (const auto &key : {QStringLiteral("format"), QStringLiteral("platform"), QStringLiteral("regions")})
+                if (found->contains(key)) row.insert(key, found->value(key));
+            value = row;
+        }
+    }
+    filterError_.clear();
+    cards_ = arrangeDiscovery(std::move(rows), calendarMode_ ? discoveryMode_ : QStringLiteral("grid"),
+                              sortMode_, discoveryFilters_, &filterError_, QDate::currentDate());
+    emit discoveryChanged();
+    emit catalogChanged();
+}
+
+void Controller::saveDiscoveryOptions() {
+    const QJsonObject options{{"mode", discoveryMode_}, {"sort", sortMode_},
+                              {"filters", QJsonObject::fromVariantMap(discoveryFilters_)}};
+    library_.cache(QStringLiteral("discovery:settings"), QJsonDocument(options).toJson(QJsonDocument::Compact));
+}
+
+void Controller::setDiscoveryMode(const QString &mode) {
+    if ((mode != QStringLiteral("grid") && mode != QStringLiteral("schedule")) || mode == discoveryMode_) return;
+    discoveryMode_ = mode;
+    saveDiscoveryOptions();
+    arrangeCards();
+}
+
+void Controller::setSortMode(const QString &mode) {
+    if ((mode != QStringLiteral("popularity") && mode != QStringLiteral("score") && mode != QStringLiteral("name"))
+        || mode == sortMode_) return;
+    sortMode_ = mode;
+    saveDiscoveryOptions();
+    arrangeCards();
+}
+
+void Controller::setDiscoveryFilters(const QVariantMap &filters) {
+    QVariantMap accepted;
+    for (const auto &key : {"tv", "movie", "ova", "japanese", "chinese", "patternMode"})
+        accepted.insert(key, qBound(0, filters.value(key).toInt(), 2));
+    accepted.insert("pattern", filters.value("pattern").toString().left(128));
+    if (accepted == discoveryFilters_) return;
+    discoveryFilters_ = std::move(accepted);
+    saveDiscoveryOptions();
+    arrangeCards();
+    prepareMetadata();
+}
+
+void Controller::prepareMetadata() {
+    metadataQueue_.clear();
+    if (usesDiscoveryMetadata(discoveryFilters_)) {
+        const auto now = QDateTime::currentDateTimeUtc();
+        const bool formatActive = discoveryFilters_.value("tv").toInt() ||
+                                  discoveryFilters_.value("movie").toInt() || discoveryFilters_.value("ova").toInt();
+        const bool regionActive = discoveryFilters_.value("japanese").toInt() || discoveryFilters_.value("chinese").toInt();
+        for (const auto &row : rawCards_) {
+            const auto card = row.toMap();
+            const auto subject = card.value("id").toInt();
+            if (subject <= 0 || metadata_.contains(subject) || metadataRequested_.contains(subject) ||
+                metadataRetryAfter_.value(subject) > now) continue;
+            if ((!formatActive || card.contains("format")) && (!regionActive || card.contains("regions"))) continue;
+            const auto key = QStringLiteral("subject:") + QString::number(subject);
+            const auto existing = QJsonDocument::fromJson(library_.cached(key)).object();
+            if (existing.value("id").toInt() == subject) {
+                metadata_.insert(subject, discoveryMetadata(existing));
+                discoveryUpdate_.start();
+            } else {
+                metadataQueue_.enqueue(subject);
+            }
+        }
+        fetchMoreMetadata();
+    }
+    emit discoveryChanged();
+}
+
+void Controller::fetchMoreMetadata() {
+    while (!quitting_ && pendingMetadata_ < 3 && !metadataQueue_.isEmpty()) {
+        const auto subject = metadataQueue_.dequeue();
+        if (metadataRequested_.contains(subject)) continue;
+        ++pendingMetadata_;
+        metadataRequested_.insert(subject);
+        catalog_.subject(subject, [this, subject](QByteArray bytes, const QString &error) {
+            if (quitting_) return;
+            --pendingMetadata_;
+            metadataRequested_.remove(subject);
+            const auto fields = QJsonDocument::fromJson(bytes).object();
+            if (error.isEmpty() && fields.value("id").toInt() == subject) {
+                library_.cache(QStringLiteral("subject:") + QString::number(subject), bytes);
+                metadata_.insert(subject, discoveryMetadata(fields));
+                discoveryUpdate_.start();
+                QTimer::singleShot(300, this, &Controller::fetchMoreMetadata);
+            } else {
+                metadataRetryAfter_[subject] = QDateTime::currentDateTimeUtc().addSecs(60);
+                QTimer::singleShot(1500, this, &Controller::fetchMoreMetadata);
+            }
+            emit discoveryChanged();
+        });
+    }
 }
 
 void Controller::openSubject(const QVariantMap &card) {

@@ -1,4 +1,5 @@
 #include "controller.h"
+#include "covercache.h"
 #include "player.h"
 
 #include <QApplication>
@@ -7,6 +8,7 @@
 #include <QFileInfo>
 #include <QLockFile>
 #include <QMessageBox>
+#include <QNetworkProxyFactory>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
@@ -18,7 +20,8 @@ int main(int argc, char *argv[]) {
     QApplication application(argc, argv);
     application.setApplicationName(QStringLiteral("Anime Player"));
     application.setOrganizationName(QStringLiteral("AnimePlayer"));
-    application.setApplicationVersion(QStringLiteral("0.1.0"));
+    application.setApplicationVersion(QStringLiteral(ANIMEPLAYER_VERSION));
+    QNetworkProxyFactory::setUseSystemConfiguration(true);
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
     QCommandLineParser arguments;
     arguments.addHelpOption();
@@ -27,11 +30,15 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption smokeVideo(QStringLiteral("smoke-video"), QStringLiteral("Verify playback of a local video."),
                                         QStringLiteral("path"));
     const QCommandLineOption smokeCatalog(QStringLiteral("smoke-catalog"), QStringLiteral("Verify the live Bangumi calendar."));
+    const QCommandLineOption smokeDiscovery(QStringLiteral("smoke-discovery"), QStringLiteral("Verify the live calendar and featured shelf."));
     arguments.addOption(smokeTest);
     arguments.addOption(smokeVideo);
     arguments.addOption(smokeCatalog);
+    arguments.addOption(smokeDiscovery);
     arguments.process(application);
-    const bool testing = arguments.isSet(smokeTest) || arguments.isSet(smokeVideo) || arguments.isSet(smokeCatalog);
+    const bool needsFeatured = arguments.isSet(smokeDiscovery);
+    const bool checkingCatalog = needsFeatured || arguments.isSet(smokeCatalog);
+    const bool testing = arguments.isSet(smokeTest) || arguments.isSet(smokeVideo) || checkingCatalog;
     std::unique_ptr<QTemporaryDir> scratch;
     auto directory = qEnvironmentVariable("ANIMEPLAYER_DATA_DIR",
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
@@ -55,6 +62,7 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<VideoSurface>("Anime.Player", 1, 0, "VideoSurface");
     qmlRegisterType<DanmakuOverlay>("Anime.Player", 1, 0, "DanmakuOverlay");
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("covers"), new CoverCache(QDir(directory).filePath(QStringLiteral("covers"))));
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
     engine.rootContext()->setContextProperty(QStringLiteral("playback"), &playback);
     engine.rootContext()->setContextProperty(QStringLiteral("smokeMode"), testing);
@@ -65,16 +73,28 @@ int main(int argc, char *argv[]) {
     if (!testing) controller.setWindow(window);
     if (testing) {
         const QString video = arguments.value(smokeVideo);
-        QTimer::singleShot(20000, &application, [&application] { application.exit(3); });
-        if (arguments.isSet(smokeCatalog)) {
-            QObject::connect(&controller, &Controller::catalogChanged, &application, [&] {
+        QTimer::singleShot(20000, &application, [&] {
+            if (needsFeatured) qCritical().noquote() << controller.featuredStatus();
+            application.exit(3);
+        });
+        if (checkingCatalog) {
+            const auto ready = [&] {
                 if (controller.loading()) return;
                 if (controller.catalog().isEmpty()) {
                     application.exit(startupError(controller.notice()));
-                } else {
-                    application.exit(0);
+                    return;
                 }
-            });
+                if (needsFeatured) {
+                    if (controller.featured().isEmpty()) return;
+                    QStringList ids;
+                    for (const auto &value : controller.featured())
+                        ids.append(value.toMap().value("id").toString());
+                    qInfo().noquote() << "Featured IDs:" << ids.join(u',');
+                }
+                application.exit(0);
+            };
+            QObject::connect(&controller, &Controller::catalogChanged, &application, ready);
+            if (needsFeatured) QObject::connect(&controller, &Controller::featuredChanged, &application, ready);
             QTimer::singleShot(0, &controller, &Controller::showCalendar);
         } else if (video.isEmpty()) {
             QObject::connect(window, &QQuickWindow::frameSwapped, &application, [&application] { application.exit(0); },
