@@ -3,11 +3,14 @@ param(
     [Parameter(Mandatory)]
     [string]$PackageDirectory,
     [string]$MediaFile,
-    [switch]$Catalog
+    [switch]$Catalog,
+    [switch]$Discovery
 )
 
 $ErrorActionPreference = 'Stop'
-if ($Catalog -and $MediaFile) { throw 'Select Catalog or MediaFile for a single smoke test.' }
+if (($Catalog -and $MediaFile) -or ($Discovery -and ($Catalog -or $MediaFile))) {
+    throw 'Select one of Catalog, Discovery or MediaFile.'
+}
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $exe = Join-Path $package 'AnimePlayer.exe'
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "AnimePlayer.exe was not found at $package." }
@@ -18,7 +21,11 @@ $info.WorkingDirectory = $package
 $info.UseShellExecute = $false
 $info.RedirectStandardError = $true
 $info.RedirectStandardOutput = $true
-if ($Catalog) { $info.ArgumentList.Add('--smoke-catalog') }
+$info.StandardErrorEncoding = [Text.Encoding]::UTF8
+$info.StandardOutputEncoding = [Text.Encoding]::UTF8
+$info.Environment['QT_FORCE_STDERR_LOGGING'] = '1'
+if ($Discovery) { $info.ArgumentList.Add('--smoke-discovery') }
+elseif ($Catalog) { $info.ArgumentList.Add('--smoke-catalog') }
 else { $info.ArgumentList.Add('--smoke-test') }
 if ($MediaFile) {
     $info.ArgumentList.Add('--smoke-video')

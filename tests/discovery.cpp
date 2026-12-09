@@ -32,7 +32,7 @@ int main(int argc, char **argv) {
          "collection": {"doing": 35}, "rating": {"score": 8.5, "total": 52}},
         {"id": 3, "name": "Other", "platform": "OAD", "meta_tags": ["日本", "中国"],
          "collection": {"doing": 4}},
-        {"id": 4, "name": "日本風 Demo", "tags": [{"name":"日本","count":50}]},
+        {"id": 4, "name": "日本風 Demo [再放送]", "tags": [{"name":"日本","count":50}]},
         {"id": 2, "name": "Duplicate"}
       ]
     })JSON", false);
@@ -59,9 +59,13 @@ int main(int argc, char **argv) {
             "A co-production matching an exclusion must be removed");
     require(ids(arrangeDiscovery(search, "grid", "source", {{"chinese", 2}}, &error, date)) == QList<int>{1, 4},
             "Unknown origin is permitted with exclusion only");
-    require(ids(arrangeDiscovery(search, "grid", "source", {{"patternMode", 1}, {"pattern", "^demo 2$"}}, &error, date)) ==
+    require(ids(arrangeDiscovery(search, "grid", "source", {{"patternMode", 1}, {"pattern", "["}}, &error, date)) ==
+                QList<int>{4} && error.isEmpty(), "Literal match should allow regex metacharacters as text");
+    require(ids(arrangeDiscovery(search, "grid", "source", {{"patternMode", 3}, {"pattern", "^demo 2$"}}, &error, date)) ==
                 QList<int>{2}, "Regex should match the original title case-insensitively");
-    const auto invalid = arrangeDiscovery(search, "grid", "source", {{"patternMode", 1}, {"pattern", "["}, {"tv", 1}},
+    require(ids(arrangeDiscovery(search, "grid", "source", {{"patternMode", 4}, {"pattern", "^demo 2$"}}, &error, date)) ==
+                QList<int>{1, 3, 4}, "Regex exclusion should remove matching subjects");
+    const auto invalid = arrangeDiscovery(search, "grid", "source", {{"patternMode", 3}, {"pattern", "["}, {"tv", 1}},
                                           &error, date);
     require(!error.isEmpty() && ids(invalid) == QList<int>{1},
             "Invalid regex should disclose the problem and leave structured filters in effect");

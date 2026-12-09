@@ -59,7 +59,7 @@ ApplicationWindow {
     readonly property var weekdays: ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"]
     readonly property var sortValues: ["popularity", "score", "name"]
     readonly property var matchValues: ["不限", "包含", "排除"]
-    readonly property var discoveryEntries: route !== "discover" || app.loading ? [] : (app.catalog || [])
+    readonly property var discoveryEntries: route !== "discover" ? [] : (app.catalog || [])
     readonly property bool scheduleView: homeDiscovery && app.discoveryMode === "schedule"
 
     function coverUrl(artwork, prefetch) {
@@ -70,7 +70,7 @@ ApplicationWindow {
         }
         if (/^https?:\/\//i.test(artwork))
             return prefix + (prefetch ? "near/" : "") + encodeURIComponent(artwork);
-        return artwork || "";
+        return "";
     }
 
     function weekdayLabel(entry) {
@@ -403,6 +403,7 @@ ApplicationWindow {
             width: parent.width - 20
             anchors.centerIn: parent
             text: poster.caption || "▶"
+            textFormat: Text.PlainText
             color: "#b8aed0"
             font.pixelSize: parent.width < 100 ? 11 : 15
             horizontalAlignment: Text.AlignHCenter
@@ -492,6 +493,7 @@ ApplicationWindow {
                 Layout.leftMargin: 3
                 Layout.rightMargin: 3
                 text: card.entry.title || "未命名作品"
+                textFormat: Text.PlainText
                 color: shell.paletteText
                 font.pixelSize: card.compact ? 12 : 14
                 font.bold: true
@@ -1118,15 +1120,15 @@ ApplicationWindow {
                                         spacing: 6
                                         Caption {
                                             Layout.preferredWidth: 55
-                                            text: "标题正则"
+                                            text: "标题筛选"
                                         }
                                         DiscoverySelect {
                                             id: patternMode
                                             objectName: "discoveryPatternMode"
-                                            Layout.preferredWidth: 92
-                                            model: shell.matchValues
+                                            Layout.preferredWidth: 104
+                                            model: ["不限", "包含文字", "排除文字", "包含正则", "排除正则"]
                                             currentIndex: shell.filterValues().patternMode
-                                            Accessible.name: "标题正则匹配方式"
+                                            Accessible.name: "标题匹配方式"
                                             onActivated: function (index) {
                                                 if (index === 0)
                                                     shell.applyTitleFilter(0, "");
@@ -1139,7 +1141,7 @@ ApplicationWindow {
                                             objectName: "discoveryPattern"
                                             Layout.fillWidth: true
                                             text: shell.filterValues().pattern
-                                            placeholderText: "例如 剧场版|总集篇"
+                                            placeholderText: patternMode.currentIndex >= 3 ? "例如 剧场版|总集篇" : "输入标题中的文字"
                                             selectByMouse: true
                                             enabled: patternMode.currentIndex > 0
                                             maximumLength: 128
@@ -1314,6 +1316,7 @@ ApplicationWindow {
                                     Label {
                                         Layout.fillWidth: true
                                         text: app.detail.title || "番剧详情"
+                                        textFormat: Text.PlainText
                                         font.pixelSize: 27
                                         font.bold: true
                                         color: shell.paletteText
@@ -1329,6 +1332,7 @@ ApplicationWindow {
                                     Label {
                                         Layout.fillWidth: true
                                         text: app.detail.summary || "暂无简介"
+                                        textFormat: Text.PlainText
                                         color: shell.paletteMuted
                                         font.pixelSize: 14
                                         wrapMode: Text.Wrap
@@ -1398,6 +1402,7 @@ ApplicationWindow {
                                         Caption {
                                             Layout.fillWidth: true
                                             text: episodeRow.modelData.title || ""
+                                            textFormat: Text.PlainText
                                         }
                                         Caption {
                                             text: shell.stateLabel(episodeRow.modelData.state)
@@ -1517,6 +1522,7 @@ ApplicationWindow {
                                             Label {
                                                 Layout.fillWidth: true
                                                 text: collectionCard.modelData.title || "未命名"
+                                                textFormat: Text.PlainText
                                                 color: shell.paletteText
                                                 font.pixelSize: 14
                                                 font.bold: true
@@ -1786,6 +1792,7 @@ ApplicationWindow {
                                     Label {
                                         Layout.fillWidth: true
                                         text: app.detail.title || "分集"
+                                        textFormat: Text.PlainText
                                         color: shell.paletteText
                                         font.bold: true
                                         font.pixelSize: 15

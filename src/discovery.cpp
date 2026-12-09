@@ -17,6 +17,8 @@ constexpr std::array<const char *, 3> formats{"tv", "movie", "ova"};
 constexpr std::array<const char *, 2> regions{"japanese", "chinese"};
 constexpr int include = 1;
 constexpr int exclude = 2;
+constexpr int includeRegex = 3;
+constexpr int excludeRegex = 4;
 
 int selection(const QVariantMap &filters, const char *key) {
     return filters.value(QString::fromLatin1(key)).toInt();
@@ -164,8 +166,10 @@ QVariantList arrangeDiscovery(QVariantList cards, const QString &mode, const QSt
     const int patternMode = selection(filters, "patternMode");
     const auto pattern = filters.value(u"pattern"_s).toString();
     QRegularExpression expression;
-    bool hasPattern = !pattern.isEmpty() && (patternMode == include || patternMode == exclude);
-    if (hasPattern) {
+    const bool regex = patternMode == includeRegex || patternMode == excludeRegex;
+    const bool matchInclusion = patternMode == include || patternMode == includeRegex;
+    bool hasPattern = !pattern.isEmpty() && patternMode >= include && patternMode <= excludeRegex;
+    if (hasPattern && regex) {
         if (pattern.size() <= 256) {
             expression.setPattern(pattern);
             expression.setPatternOptions(QRegularExpression::CaseInsensitiveOption |
@@ -180,6 +184,9 @@ QVariantList arrangeDiscovery(QVariantList cards, const QString &mode, const QSt
 
     const bool schedule = mode == "schedule"_L1;
     const auto monday = today.addDays(1 - today.dayOfWeek());
+    const auto matchesTitle = [&](const QString &title) {
+        return regex ? expression.match(title).hasMatch() : title.contains(pattern, Qt::CaseInsensitive);
+    };
     QVariantList visible;
     for (const auto &entry : cards) {
         auto card = entry.toMap();
@@ -188,9 +195,9 @@ QVariantList arrangeDiscovery(QVariantList cards, const QString &mode, const QSt
         if (!acceptsDimension(filters, formats, [&](const QString &key) { return key == format; }) ||
             !acceptsDimension(filters, regions, [&](const QString &key) { return origin.contains(key); })) continue;
         if (hasPattern) {
-            const bool matched = expression.match(card.value(u"title"_s).toString()).hasMatch() ||
-                                 expression.match(card.value(u"originalTitle"_s).toString()).hasMatch();
-            if (matched != (patternMode == include)) continue;
+            const bool matched = matchesTitle(card.value(u"title"_s).toString()) ||
+                                 matchesTitle(card.value(u"originalTitle"_s).toString());
+            if (matched != matchInclusion) continue;
         }
         if (schedule) {
             const auto date = scheduledDate(card, monday);

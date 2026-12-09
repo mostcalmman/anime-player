@@ -300,10 +300,12 @@ void Controller::arrangeCards() {
         }
     }
     filterError_.clear();
-    cards_ = arrangeDiscovery(std::move(rows), calendarMode_ ? discoveryMode_ : QStringLiteral("grid"),
-                              sortMode_, discoveryFilters_, &filterError_, QDate::currentDate());
+    auto arranged = arrangeDiscovery(std::move(rows), calendarMode_ ? discoveryMode_ : QStringLiteral("grid"),
+                                     sortMode_, discoveryFilters_, &filterError_, QDate::currentDate());
+    const bool changed = cards_ != arranged;
+    if (changed) cards_ = std::move(arranged);
     emit discoveryChanged();
-    emit catalogChanged();
+    if (changed || cards_.isEmpty()) emit catalogChanged();
 }
 
 void Controller::saveDiscoveryOptions() {
@@ -329,8 +331,9 @@ void Controller::setSortMode(const QString &mode) {
 
 void Controller::setDiscoveryFilters(const QVariantMap &filters) {
     QVariantMap accepted;
-    for (const auto &key : {"tv", "movie", "ova", "japanese", "chinese", "patternMode"})
+    for (const auto &key : {"tv", "movie", "ova", "japanese", "chinese"})
         accepted.insert(key, qBound(0, filters.value(key).toInt(), 2));
+    accepted.insert("patternMode", qBound(0, filters.value("patternMode").toInt(), 4));
     accepted.insert("pattern", filters.value("pattern").toString().left(128));
     if (accepted == discoveryFilters_) return;
     discoveryFilters_ = std::move(accepted);
