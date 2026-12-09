@@ -71,8 +71,11 @@ Release readItem(QXmlStreamReader &xml) {
     }
     if (!singleEpisode(key, result.episode)) result.episode = 0;
     static const QRegularExpression raw(QStringLiteral(R"(\bRAW(?:S)?\b)"), QRegularExpression::CaseInsensitiveOption);
-    if (subtitle != QStringLiteral("NONE") && subtitle != QStringLiteral("RAW") && !result.title.contains(raw)) {
-        result.language = subtitleLanguage(languages + QStringLiteral(" ") + subtitle + QStringLiteral(" ") + result.title);
+    static const QRegularExpression leadingGroup(QStringLiteral(R"(^\s*\[[^\]]+\]\s*)"));
+    auto releaseTitle = result.title;
+    releaseTitle.remove(leadingGroup);
+    if (subtitle != QStringLiteral("NONE") && subtitle != QStringLiteral("RAW") && !releaseTitle.contains(raw)) {
+        result.language = subtitleLanguage(languages + QStringLiteral(" ") + subtitle + QStringLiteral(" ") + releaseTitle);
     }
     return result;
 }
@@ -170,6 +173,10 @@ void Catalog::episodes(int subject, Reply callback) {
     url.setQuery(QStringLiteral("subject_id=%1&type=0&limit=100").arg(subject));
     request(url, {}, 1024 * 1024, std::move(callback));
 }
+void Catalog::subject(int subject, Reply callback) {
+    request(httpsUrl(QStringLiteral("api.bgm.tv"), QStringLiteral("/v0/subjects/%1").arg(subject)), {},
+            1024 * 1024, std::move(callback));
+}
 void Catalog::feed(int subject, Reply callback) {
     auto url = httpsUrl(QStringLiteral("anibt.net"), QStringLiteral("/rss/anime.xml"));
     url.setQuery(QStringLiteral("bgmId=%1&limit=40").arg(subject));
@@ -188,7 +195,7 @@ void Catalog::request(const QUrl &url, QByteArray post, qsizetype limit, Reply c
     options.setTransferTimeout(15000);
     options.setMaximumRedirectsAllowed(3);
     options.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
-    options.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("mostcalmman/AnimePlayer/0.1 (https://github.com/mostcalmman/anime-player)"));
+    options.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("AnimePlayer/0.1 (mostcalmman; https://github.com/mostcalmman/anime-player)"));
     options.setRawHeader("Accept", "application/json, application/rss+xml, application/x-bittorrent, */*");
     QNetworkReply *reply = nullptr;
     if (post.isEmpty()) {

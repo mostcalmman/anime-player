@@ -24,6 +24,7 @@ struct Selection {
     lt::add_torrent_params parameters;
     QString hash;
     QString video;
+    qint64 videoSize = 0;
     qint64 size = 0;
 };
 
@@ -89,7 +90,8 @@ Selection inspectSeed(const QByteArray &data, QString *error) {
             }
             video = index;
             result.video = path;
-            result.size = files.file_size(index);
+            result.videoSize = files.file_size(index);
+            result.size = result.videoSize;
         }
     }
     if (video == lt::file_index_t{-1} || result.size <= 0) {
@@ -123,15 +125,18 @@ struct Downloader::Work {
     QString hash;
     QString video;
     QString directory;
+    qint64 videoSize = 0;
     lt::torrent_handle handle;
     QElapsedTimer active;
     qint64 lastSaved = 0;
     qint64 lastProgressAt = 0;
+    qint64 finishingAt = -1;
     int lastProgress = -1;
 };
 
-Downloader::Downloader(QString stateDirectory, QString mediaDirectory, QObject *parent)
-    : QObject(parent), stateDirectory_(std::move(stateDirectory)), mediaDirectory_(std::move(mediaDirectory)) {
+Downloader::Downloader(QString stateDirectory, QString mediaDirectory, QObject *parent, Network network)
+    : QObject(parent), stateDirectory_(std::move(stateDirectory)), mediaDirectory_(std::move(mediaDirectory)),
+      network_(network) {
     QDir().mkpath(stateDirectory_);
     QDir().mkpath(mediaDirectory_);
     timer_.setInterval(200);
@@ -205,11 +210,17 @@ void Downloader::next() {
             settings.set_bool(lt::settings_pack::enable_upnp, false);
             settings.set_bool(lt::settings_pack::enable_natpmp, false);
             settings.set_bool(lt::settings_pack::enable_lsd, false);
-            settings.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:0,[::]:0");
+            const bool localOnly = network_ == Network::Loopback;
+            settings.set_bool(lt::settings_pack::enable_dht, !localOnly);
+            settings.set_str(lt::settings_pack::listen_interfaces, localOnly ? "127.0.0.1:0" : "0.0.0.0:0,[::]:0");
             settings.set_int(lt::settings_pack::connections_limit, 70);
-            settings.set_int(lt::settings_pack::alert_mask, int(lt::alert_category::status | lt::alert_category::error | lt::alert_category::storage));
+            const auto alerts = lt::alert_category::status | lt::alert_category::error | lt::alert_category::storage;
+            settings.set_int(lt::settings_pack::alert_mask, int(static_cast<std::uint32_t>(alerts)));
             try {
                 session_ = std::make_unique<lt::session>(std::move(settings));
+                session_->set_alert_notify([this] {
+                    QMetaObject::invokeMethod(this, &Downloader::tick, Qt::QueuedConnection);
+                });
             } catch (const std::exception &e) {
                 emit failed(hash, QString::fromUtf8(e.what()));
                 continue;
@@ -230,6 +241,7 @@ void Downloader::next() {
         work_->hash = hash;
         work_->video = selection.video;
         work_->directory = directory;
+        work_->videoSize = selection.videoSize;
         work_->handle = handle;
         work_->active.start();
         timer_.start();
@@ -250,7 +262,10 @@ void Downloader::tick() {
             writeFile(stateFile(work_->hash, QStringLiteral(".fastresume")), {bytes.data(), qsizetype(bytes.size())});
         }
         if (const auto *finished = lt::alert_cast<lt::torrent_finished_alert>(alert)) {
-            if (finished->handle == work_->handle) {
+            if (finished->handle == work_->handle) settle();
+        }
+        if (const auto *flushed = lt::alert_cast<lt::cache_flushed_alert>(alert)) {
+            if (flushed->handle == work_->handle && work_->finishingAt >= 0) {
                 finish();
                 return;
             }
@@ -262,13 +277,18 @@ void Downloader::tick() {
             }
         }
     }
+    if (work_->finishingAt >= 0) {
+        if (work_->active.elapsed() - work_->finishingAt > 15000)
+            fail(QStringLiteral("写入视频文件超时，可重试后重新校验"));
+        return;
+    }
     const auto status = work_->handle.status();
     if (status.errc) {
         fail(QString::fromStdString(status.errc.message()));
         return;
     }
     if (status.is_finished) {
-        finish();
+        settle();
         return;
     }
     const auto elapsed = work_->active.elapsed();
@@ -289,13 +309,21 @@ void Downloader::tick() {
                   QStringLiteral("下载中 · %1 KiB/s").arg(status.download_payload_rate / 1024));
 }
 
+void Downloader::settle() {
+    if (work_->finishingAt >= 0) return;
+    work_->finishingAt = work_->active.elapsed();
+    work_->handle.pause();
+    work_->handle.flush_cache();
+    emit progress(work_->hash, 100, QStringLiteral("正在完成写入"));
+}
+
 void Downloader::finish() {
     auto task = std::move(work_);
-    task->handle.pause();
     session_->remove_torrent(task->handle);
     const auto path = QFileInfo(QDir(task->directory).filePath(task->video)).canonicalFilePath();
     const auto taskRoot = QDir(task->directory).canonicalPath();
-    if (!taskRoot.isEmpty() && path.startsWith(taskRoot + u'/') && QFileInfo(path).isFile()) {
+    const QFileInfo file(path);
+    if (!taskRoot.isEmpty() && path.startsWith(taskRoot + u'/') && file.isFile() && file.size() == task->videoSize) {
         QFile::remove(stateFile(task->hash, QStringLiteral(".fastresume")));
         emit completed(task->hash, path);
     } else {
@@ -321,6 +349,7 @@ void Downloader::closeSession() {
         if (!closing_) emit idle();
         return;
     }
+    session_->set_alert_notify({});
     auto *instance = session_.release();
     closing_ = QThread::create([instance] {
         std::unique_ptr<lt::session> closed(instance);

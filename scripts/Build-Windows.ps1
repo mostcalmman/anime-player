@@ -6,13 +6,16 @@ param(
     [string]$MpvRoot,
     [string]$VcpkgRoot,
     [string]$VcpkgInstalled,
+    [string]$LibtorrentRoot,
+    [string]$DependencyPrefix,
     [string]$VsPath,
     [string]$SdkVersion,
     [string]$BuildDirectory,
     [ValidateRange(1, 32)]
     [int]$Jobs = [Math]::Min(8, [Environment]::ProcessorCount),
     [switch]$ConfigureOnly,
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$Clean
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,16 +36,39 @@ if (!(Test-Path -LiteralPath $qtConfig) -or !(Test-Path -LiteralPath $qmlConfig)
 if (!(Test-Path -LiteralPath (Join-Path $MpvRoot 'include/mpv/client.h'))) {
     throw 'The libmpv development package must include include/mpv/client.h.'
 }
-$toolchain = Join-Path $VcpkgRoot 'scripts/buildsystems/vcpkg.cmake'
-if (!(Test-Path -LiteralPath $toolchain)) { throw 'The vcpkg checkout or toolchain file was not found.' }
-if (!(Test-Path -LiteralPath (Join-Path $VcpkgInstalled 'x64-windows/include/libtorrent/session.hpp'))) {
-    throw 'Install the project manifest into the selected vcpkg installation directory first.'
+$variant = if ($Configuration -eq 'Debug') { 'debug/bin' } else { 'bin' }
+if ($LibtorrentRoot) {
+    $LibtorrentRoot = (Resolve-Path -LiteralPath $LibtorrentRoot).Path
+    $torrentConfig = Join-Path $LibtorrentRoot 'lib/cmake/LibtorrentRasterbar'
+    if (!(Test-Path -LiteralPath (Join-Path $torrentConfig 'LibtorrentRasterbarConfig.cmake'))) {
+        throw 'The standalone libtorrent prefix is missing its installed CMake package.'
+    }
+    if (!$DependencyPrefix) { throw 'Provide the Boost and OpenSSL prefix used for this libtorrent build.' }
+    $DependencyPrefix = (Resolve-Path -LiteralPath $DependencyPrefix).Path
+    $dependencyArguments = @(
+        "-DLibtorrentRasterbar_DIR:PATH=$($torrentConfig.Replace('\','/'))",
+        "-DCMAKE_PREFIX_PATH:STRING=$($DependencyPrefix.Replace('\','/'))"
+    )
+    $runtime = (Join-Path $LibtorrentRoot 'bin') + ';' + (Join-Path $DependencyPrefix 'bin')
+} else {
+    $toolchain = Join-Path $VcpkgRoot 'scripts/buildsystems/vcpkg.cmake'
+    if (!(Test-Path -LiteralPath $toolchain)) { throw 'The vcpkg checkout or toolchain file was not found.' }
+    if (!(Test-Path -LiteralPath (Join-Path $VcpkgInstalled 'x64-windows/include/libtorrent/session.hpp'))) {
+        throw 'Install the project manifest into the selected vcpkg installation directory first.'
+    }
+    $toolchain = (Resolve-Path -LiteralPath $toolchain).Path
+    $VcpkgInstalled = (Resolve-Path -LiteralPath $VcpkgInstalled).Path
+    $dependencyArguments = @(
+        "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=$($toolchain.Replace('\','/'))",
+        "-DVCPKG_INSTALLED_DIR:PATH=$($VcpkgInstalled.Replace('\','/'))",
+        '-DVCPKG_TARGET_TRIPLET:STRING=x64-windows',
+        '-DVCPKG_MANIFEST_INSTALL:BOOL=OFF'
+    )
+    $runtime = Join-Path $VcpkgInstalled "x64-windows/$variant"
 }
 
 $QtRoot = (Resolve-Path -LiteralPath $QtRoot).Path
 $MpvRoot = (Resolve-Path -LiteralPath $MpvRoot).Path
-$VcpkgInstalled = (Resolve-Path -LiteralPath $VcpkgInstalled).Path
-$toolchain = (Resolve-Path -LiteralPath $toolchain).Path
 $build = (New-Item -ItemType Directory -Force -Path $BuildDirectory).FullName
 $visualStudio = Find-VisualStudio $VsPath
 $cmake = Find-NativeBuildTool $visualStudio 'cmake.exe' 'CMake/bin/cmake.exe'
@@ -52,23 +78,20 @@ $ctest = Join-Path (Split-Path -Parent $cmake) 'ctest.exe'
 $previous = Enter-NativeToolchain $visualStudio $build $SdkVersion
 $oldPath = $env:Path
 try {
-    $variant = if ($Configuration -eq 'Debug') { 'debug/bin' } else { 'bin' }
-    $runtime = Join-Path $VcpkgInstalled "x64-windows/$variant"
     $env:Path = (Join-Path $QtRoot 'bin') + ';' + $runtime + ';' + $oldPath
-    Invoke-NativeTool $cmake @(
+    $configurationArguments = @(
         '-S', $project, '-B', $build, '-G', 'Ninja',
         "-DCMAKE_MAKE_PROGRAM:FILEPATH=$($ninja.Replace('\','/'))",
         "-DCMAKE_BUILD_TYPE:STRING=$Configuration",
-        "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=$($toolchain.Replace('\','/'))",
         "-DQt6_DIR:PATH=$($QtRoot.Replace('\','/'))/lib/cmake/Qt6",
         "-DMPV_ROOT:PATH=$($MpvRoot.Replace('\','/'))",
-        "-DVCPKG_INSTALLED_DIR:PATH=$($VcpkgInstalled.Replace('\','/'))",
-        '-DVCPKG_TARGET_TRIPLET:STRING=x64-windows',
-        '-DVCPKG_MANIFEST_INSTALL:BOOL=OFF',
         '-DANIMEPLAYER_TESTS:BOOL=ON'
     )
+    Invoke-NativeTool $cmake ($configurationArguments + $dependencyArguments)
     if ($ConfigureOnly) { return }
-    Invoke-NativeTool $cmake @('--build', $build, '--parallel', "$Jobs")
+    $buildArguments = @('--build', $build, '--parallel', "$Jobs")
+    if ($Clean) { $buildArguments += '--clean-first' }
+    Invoke-NativeTool $cmake $buildArguments
     if (!$SkipTests) {
         Invoke-NativeTool $ctest @('--test-dir', $build, '--output-on-failure', '--no-tests=error')
     }

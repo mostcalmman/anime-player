@@ -17,10 +17,20 @@ $cache = Read-CMakeCache (Join-Path $build 'CMakeCache.txt')
 if ($cache['CMAKE_BUILD_TYPE'] -notin @('Release', 'RelWithDebInfo')) {
     throw 'Package a Release or RelWithDebInfo configuration.'
 }
-if ($cache['VCPKG_TARGET_TRIPLET'] -ne 'x64-windows') { throw 'The portable Windows package requires x64-windows.' }
 if (!(Test-Path -LiteralPath (Join-Path $build 'AnimePlayer.exe'))) { throw 'Build AnimePlayer before packaging.' }
 $qt = (Resolve-Path -LiteralPath (Join-Path $cache['Qt6_DIR'] '../../..')).Path
-$ports = Join-Path $cache['VCPKG_INSTALLED_DIR'] 'x64-windows'
+$ports = $null
+if ($cache['VCPKG_INSTALLED_DIR']) {
+    if ($cache['VCPKG_TARGET_TRIPLET'] -ne 'x64-windows') { throw 'The portable Windows package requires x64-windows.' }
+    $ports = Join-Path $cache['VCPKG_INSTALLED_DIR'] 'x64-windows'
+    $runtimeDirectories = @(Join-Path $ports 'bin')
+} else {
+    $native = (Resolve-Path -LiteralPath (Join-Path $cache['LibtorrentRasterbar_DIR'] '../../..')).Path
+    $runtimeDirectories = @(Join-Path $native 'bin')
+    foreach ($prefix in ($cache['CMAKE_PREFIX_PATH'] -split ';')) {
+        if ($prefix) { $runtimeDirectories += Join-Path $prefix 'bin' }
+    }
+}
 $version = $cache['CMAKE_PROJECT_VERSION']
 if ($version -notmatch '^\d+(\.\d+)+$') { throw 'Could not identify the project version from CMake.' }
 
@@ -38,17 +48,36 @@ $cmake = Find-NativeBuildTool $visualStudio 'cmake.exe' 'CMake/bin/cmake.exe'
 $previous = Enter-NativeToolchain $visualStudio $build $SdkVersion
 $oldPath = $env:Path
 try {
-    $env:Path = (Join-Path $qt 'bin') + ';' + (Join-Path $ports 'bin') + ';' + $oldPath
+    $env:Path = (Join-Path $qt 'bin') + ';' + ($runtimeDirectories -join ';') + ';' + $oldPath
     Invoke-NativeTool $cmake @('--install', $build, '--prefix', $stage, '--config', $cache['CMAKE_BUILD_TYPE'])
-    $windowsLibraries = Join-Path $ports 'bin'
-    if (!(Test-Path -LiteralPath $windowsLibraries -PathType Container)) {
-        throw 'The vcpkg release runtime directory is missing.'
+    $imports = [Collections.Generic.Queue[string]]::new()
+    $imports.Enqueue((Join-Path $stage 'AnimePlayer.exe'))
+    Get-ChildItem -LiteralPath $stage -Filter '*.dll' -File |
+        ForEach-Object { $imports.Enqueue($_.FullName) }
+    while ($imports.Count) {
+        $binary = $imports.Dequeue()
+        $dependencies = & dumpbin.exe /nologo /dependents $binary
+        if ($LASTEXITCODE -ne 0) { throw "Could not inspect dependencies of $binary." }
+        foreach ($line in $dependencies) {
+            if ($line -notmatch '^\s+([a-zA-Z0-9_.+-]+\.dll)\s*$') { continue }
+            $library = $Matches[1]
+            $local = Join-Path $stage $library
+            if (Test-Path -LiteralPath $local -PathType Leaf) { continue }
+            foreach ($directory in $runtimeDirectories) {
+                $candidate = Join-Path $directory $library
+                if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+                Copy-Item -LiteralPath $candidate -Destination $local
+                $imports.Enqueue($local)
+                break
+            }
+        }
     }
-    Get-ChildItem -LiteralPath $windowsLibraries -Filter '*.dll' -File |
-        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $stage }
+    if (!(Get-ChildItem -LiteralPath $stage -Filter '*torrent*.dll' -File)) {
+        throw 'The package is missing the libtorrent DLL.'
+    }
     $deploy = Join-Path $qt 'bin/windeployqt.exe'
     Invoke-NativeTool $deploy @(
-        '--release', '--no-compiler-runtime', '--no-translations',
+        '--release', '--no-compiler-runtime', '--no-translations', '--verbose', '0',
         '--qmldir', (Join-Path $project 'ui'),
         '--dir', $stage, (Join-Path $stage 'AnimePlayer.exe')
     )
@@ -73,16 +102,25 @@ try {
         }
     }
     $licenses = (New-Item -ItemType Directory -Path (Join-Path $stage 'licenses')).FullName
-    Get-ChildItem -LiteralPath (Join-Path $ports 'share') -Directory | ForEach-Object {
-        $notice = Join-Path $_.FullName 'copyright'
-        if (Test-Path -LiteralPath $notice -PathType Leaf) {
-            Copy-Item -LiteralPath $notice -Destination (Join-Path $licenses ($_.Name + '.txt'))
+    if ($ports) {
+        Get-ChildItem -LiteralPath (Join-Path $ports 'share') -Directory | ForEach-Object {
+            $notice = Join-Path $_.FullName 'copyright'
+            if (Test-Path -LiteralPath $notice -PathType Leaf) {
+                Copy-Item -LiteralPath $notice -Destination (Join-Path $licenses ($_.Name + '.txt'))
+            }
+        }
+    } else {
+        $notices = Join-Path $native 'share/AnimePlayerNotices'
+        if (Test-Path -LiteralPath $notices -PathType Container) {
+            Get-ChildItem -LiteralPath $notices -Filter '*.txt' -File |
+                ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $licenses }
         }
     }
-    foreach ($document in @('LICENSE', 'docs/第三方依赖与分发.md', 'docs/Windows构建与部署.md')) {
-        $source = Join-Path $project $document
-        if (Test-Path -LiteralPath $source -PathType Leaf) { Copy-Item -LiteralPath $source -Destination $stage }
-    }
+    $license = Join-Path $project 'LICENSE'
+    if (Test-Path -LiteralPath $license -PathType Leaf) { Copy-Item -LiteralPath $license -Destination $stage }
+    $documentation = New-Item -ItemType Directory -Path (Join-Path $stage 'docs')
+    Get-ChildItem -LiteralPath (Join-Path $project 'docs') -Filter '*.md' -File |
+        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $documentation.FullName }
     Compress-Archive -LiteralPath $stage -DestinationPath $archive -CompressionLevel Optimal
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $name.zip" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii

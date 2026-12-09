@@ -79,6 +79,7 @@ private:
     void evaluate(const QVariantMap &card, const EpisodeList &known, const QList<Release> &releases, int explicitEpisode);
     void addCandidate(const QVariantMap &card, const Release &release, bool requested);
     void updateProgress();
+    void storeWatch();
     void revealWindow();
 
     QString directory_;
@@ -99,6 +100,7 @@ private:
     QSet<QString> fetching_;
     QList<QPair<double, double>> watchedIntervals_;
     QString trackedPath_;
+    QString coverageKey_;
     QString notice_;
     bool loading_ = false;
     bool polling_ = false;

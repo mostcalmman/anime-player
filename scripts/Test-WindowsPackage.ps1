@@ -2,10 +2,12 @@
 param(
     [Parameter(Mandatory)]
     [string]$PackageDirectory,
-    [string]$MediaFile
+    [string]$MediaFile,
+    [switch]$Catalog
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Catalog -and $MediaFile) { throw 'Select Catalog or MediaFile for a single smoke test.' }
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $exe = Join-Path $package 'AnimePlayer.exe'
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "AnimePlayer.exe was not found at $package." }
@@ -16,7 +18,8 @@ $info.WorkingDirectory = $package
 $info.UseShellExecute = $false
 $info.RedirectStandardError = $true
 $info.RedirectStandardOutput = $true
-$info.ArgumentList.Add('--smoke-test')
+if ($Catalog) { $info.ArgumentList.Add('--smoke-catalog') }
+else { $info.ArgumentList.Add('--smoke-test') }
 if ($MediaFile) {
     $info.ArgumentList.Add('--smoke-video')
     $info.ArgumentList.Add((Resolve-Path -LiteralPath $MediaFile).Path)

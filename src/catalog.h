@@ -40,6 +40,7 @@ public:
     explicit Catalog(QObject *parent = nullptr);
     void calendar(Reply callback);
     void search(const QString &keyword, Reply callback);
+    void subject(int subject, Reply callback);
     void episodes(int subject, Reply callback);
     void feed(int subject, Reply callback);
     void torrent(const QUrl &url, Reply callback);

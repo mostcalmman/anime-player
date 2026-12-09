@@ -78,6 +78,13 @@ Controller::Controller(QString dataDirectory, Player *player, bool schedule, QOb
     if (schedule) scheduler_.start();
     watchClock_.start();
     connect(player_, &Player::positionChanged, this, &Controller::updateProgress);
+    connect(player_, &Player::playbackEnded, this, [this] { storeWatch(); });
+    connect(player_, &Player::mediaPathChanged, this, [this] {
+        if (!player_->mediaPath().isEmpty()) return;
+        storeWatch();
+        trackedPath_.clear();
+        coverageKey_.clear();
+    });
     connect(player_, &Player::errorChanged, this, [this] {
         if (!player_->error().isEmpty()) setNotice(player_->error());
     });
@@ -151,7 +158,7 @@ void Controller::revealWindow() {
 void Controller::quit() {
     if (quitting_) return;
     quitting_ = true;
-    if (!trackedPath_.isEmpty()) library_.setProgress(trackedPath_, player_->position());
+    storeWatch();
     downloader_.shutdown();
     QCoreApplication::quit();
 }
@@ -263,7 +270,20 @@ void Controller::openSubject(const QVariantMap &card) {
     if (subject <= 0) return;
     detail_ = card;
     currentEpisodes_.clear();
+    const auto key = QStringLiteral("subject:") + QString::number(subject);
+    const auto cached = QJsonDocument::fromJson(library_.cached(key)).object();
+    if (cached.value("id").toInt() == subject) detail_ = subjectCard(cached);
     emit detailChanged();
+    catalog_.subject(subject, [this, subject, key](QByteArray bytes, const QString &problem) {
+        if (!problem.isEmpty()) return;
+        const auto fields = QJsonDocument::fromJson(bytes).object();
+        if (fields.value("id").toInt() != subject) return;
+        library_.cache(key, bytes);
+        if (detail_.value("id").toInt() == subject) {
+            detail_ = subjectCard(fields);
+            emit detailChanged();
+        }
+    });
     updateEpisodes(subject, [this, subject](EpisodeList listed, const QString &problem) {
         if (detail_.value("id").toInt() != subject) return;
         currentEpisodes_ = std::move(listed);
@@ -428,19 +448,31 @@ void Controller::openLocal(const QUrl &url) {
 void Controller::playPath(const QString &path) {
     const QFileInfo file(path);
     if (!file.isFile() || !isVideo(path)) { setNotice(QStringLiteral("找不到支持的视频文件")); return; }
-    if (!trackedPath_.isEmpty()) library_.setProgress(trackedPath_, player_->position());
+    storeWatch();
     auto row = library_.mediaByPath(path);
     if (row.isEmpty()) {
         if (!library_.addExternal(path)) { setNotice(QStringLiteral("无法记录本地文件")); return; }
         row = library_.mediaByPath(path);
     }
     trackedPath_ = file.canonicalFilePath();
+    coverageKey_ = QStringLiteral("watch:%1:%2:%3").arg(trackedPath_).arg(file.size()).arg(file.lastModified().toMSecsSinceEpoch());
     lastPosition_ = -1;
     lastSavedPosition_ = -1;
     watchedIntervals_.clear();
+    const auto coverage = QJsonDocument::fromJson(library_.cached(coverageKey_)).array();
+    for (const auto &item : coverage) {
+        const auto range = item.toArray();
+        if (range.size() != 2) continue;
+        const double first = range.at(0).toDouble(-1);
+        const double last = range.at(1).toDouble(-1);
+        if (first >= 0 && last > first) watchedIntervals_.append({first, last});
+    }
     double resume = row.value("position").toDouble();
     if (row.value("watched").toBool()) resume = 0;
-    player_->open(QUrl::fromLocalFile(trackedPath_), resume);
+    if (!player_->open(QUrl::fromLocalFile(trackedPath_), resume)) {
+        trackedPath_.clear();
+        coverageKey_.clear();
+    }
     notifyLibrary();
 }
 void Controller::updateProgress() {
@@ -467,13 +499,23 @@ void Controller::updateProgress() {
         }
     }
     lastPosition_ = position;
-    if (lastSavedPosition_ < 0 || std::abs(position - lastSavedPosition_) >= 5) {
-        library_.setProgress(trackedPath_, position);
-        lastSavedPosition_ = position;
-    }
+    if (lastSavedPosition_ < 0 || std::abs(position - lastSavedPosition_) >= 5) storeWatch();
+}
+void Controller::storeWatch() {
+    if (trackedPath_.isEmpty() || lastPosition_ < 0) return;
+    library_.setProgress(trackedPath_, lastPosition_);
+    lastSavedPosition_ = lastPosition_;
+    QJsonArray coverage;
+    for (const auto &range : watchedIntervals_) coverage.append(QJsonArray{range.first, range.second});
+    library_.cache(coverageKey_, QJsonDocument(coverage).toJson(QJsonDocument::Compact));
 }
 void Controller::markWatched(const QString &path, bool watched) {
-    if (library_.setWatched(path, watched)) notifyLibrary();
+    if (!library_.setWatched(path, watched)) return;
+    if (!watched && QFileInfo(path).canonicalFilePath() == trackedPath_) {
+        watchedIntervals_.clear();
+        storeWatch();
+    }
+    notifyLibrary();
 }
 void Controller::keepEpisode(const QString &path, bool keep) {
     if (library_.setKeep(path, keep)) notifyLibrary();
@@ -484,7 +526,7 @@ void Controller::setCleanup(bool enabled, int days) {
 }
 void Controller::cleanNow() {
     if (!cleanupEnabled()) return;
-    const auto count = library_.cleanup(downloader_.root(), keepDays(), trackedPath_);
+    const auto count = library_.cleanup(downloader_.root(), keepDays(), player_->mediaPath());
     if (count > 0) {
         setNotice(QStringLiteral("%1 个已看文件已移入回收站").arg(count));
         notifyLibrary();

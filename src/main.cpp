@@ -26,10 +26,12 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption smokeTest(QStringLiteral("smoke-test"), QStringLiteral("Verify GUI startup and exit."));
     const QCommandLineOption smokeVideo(QStringLiteral("smoke-video"), QStringLiteral("Verify playback of a local video."),
                                         QStringLiteral("path"));
+    const QCommandLineOption smokeCatalog(QStringLiteral("smoke-catalog"), QStringLiteral("Verify the live Bangumi calendar."));
     arguments.addOption(smokeTest);
     arguments.addOption(smokeVideo);
+    arguments.addOption(smokeCatalog);
     arguments.process(application);
-    const bool testing = arguments.isSet(smokeTest) || arguments.isSet(smokeVideo);
+    const bool testing = arguments.isSet(smokeTest) || arguments.isSet(smokeVideo) || arguments.isSet(smokeCatalog);
     std::unique_ptr<QTemporaryDir> scratch;
     auto directory = qEnvironmentVariable("ANIMEPLAYER_DATA_DIR",
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
@@ -63,8 +65,18 @@ int main(int argc, char *argv[]) {
     if (!testing) controller.setWindow(window);
     if (testing) {
         const QString video = arguments.value(smokeVideo);
-        QTimer::singleShot(12000, &application, [&application] { application.exit(3); });
-        if (video.isEmpty()) {
+        QTimer::singleShot(20000, &application, [&application] { application.exit(3); });
+        if (arguments.isSet(smokeCatalog)) {
+            QObject::connect(&controller, &Controller::catalogChanged, &application, [&] {
+                if (controller.loading()) return;
+                if (controller.catalog().isEmpty()) {
+                    application.exit(startupError(controller.notice()));
+                } else {
+                    application.exit(0);
+                }
+            });
+            QTimer::singleShot(0, &controller, &Controller::showCalendar);
+        } else if (video.isEmpty()) {
             QObject::connect(window, &QQuickWindow::frameSwapped, &application, [&application] { application.exit(0); },
                              Qt::SingleShotConnection);
         } else {

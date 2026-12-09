@@ -11,7 +11,9 @@ namespace libtorrent { struct session; }
 class Downloader final : public QObject {
     Q_OBJECT
 public:
-    explicit Downloader(QString stateDirectory, QString mediaDirectory, QObject *parent = nullptr);
+    enum class Network { Normal, Loopback };
+    explicit Downloader(QString stateDirectory, QString mediaDirectory, QObject *parent = nullptr,
+                        Network network = Network::Normal);
     ~Downloader() override;
     static QString inspect(const QByteArray &data, QString *error);
     bool saveSeed(const QString &hash, const QByteArray &data);
@@ -30,6 +32,7 @@ private:
     void next();
     void tick();
     void closeSession();
+    void settle();
     void finish();
     void fail(const QString &reason);
     QString stateFile(const QString &hash, const QString &extension) const;
@@ -41,4 +44,5 @@ private:
     QThread *closing_ = nullptr;
     QTimer timer_;
     bool quitting_ = false;
+    Network network_;
 };

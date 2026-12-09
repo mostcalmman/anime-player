@@ -1,0 +1,78 @@
+#include "catalog.h"
+#include "library.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <cstdio>
+
+namespace {
+bool assertThat(bool result, const char *context) {
+    if (!result) std::fprintf(stderr, "%s\n", context);
+    return result;
+}
+QByteArray row(int subject, int number, QByteArray key, QByteArray language,
+               QByteArray subtitle = "SOFT", QByteArray resolution = "1080p") {
+    return "<item><title>[Nix-Raws] " + language + " edition</title>"
+           "<anibt:bgmId>" + QByteArray::number(subject) + "</anibt:bgmId>"
+           "<anibt:episode>" + QByteArray::number(number) + "</anibt:episode>"
+           "<anibt:episodeKey>" + key + "</anibt:episodeKey>"
+           "<anibt:language>" + language + "</anibt:language>"
+           "<anibt:subtitle>" + subtitle + "</anibt:subtitle>"
+           "<anibt:resolution>" + resolution + "</anibt:resolution>"
+           "<anibt:torrentUrl>https://anibt.net/api/torrent/sample.torrent</anibt:torrentUrl></item>";
+}
+bool feedTests() {
+    const auto xml = QByteArray("<rss xmlns:anibt=\"https://anibt.net/xmlns/rss/1.0/\"><channel>") +
+        row(42, 7, "7", "CHT") + row(42, 7, "07", "CHS", "SOFT", "720p") +
+        row(42, 8, "8-10", "CHS") + row(42, 9, "9", "CHS", "NONE") +
+        row(23, 7, "7", "CHS") + row(42, 10, "10", "ENG") + "</channel></rss>";
+    QString error;
+    const auto releases = readFeed(xml, 42, &error);
+    const auto best = bestRelease(releases, 7);
+    bool success = assertThat(error.isEmpty() && releases.size() == 2, "Only valid same-subject Chinese single episodes should pass");
+    success &= assertThat(best && best->language == 2 && best->height == 720, "Simplified subtitles precede resolution");
+    success &= assertThat(!bestRelease(releases, 8), "Reject batches");
+    success &= assertThat(readFeed("<!DOCTYPE rss><rss></rss>", 42, &error).isEmpty() && !error.isEmpty(), "Reject RSS DTD");
+    return success;
+}
+bool writeVideo(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write("test-video") == 10;
+}
+bool libraryTests() {
+    QTemporaryDir tmp;
+    if (!assertThat(tmp.isValid(), "Create a temporary library")) return false;
+    const auto dbPath = tmp.filePath(QStringLiteral("library.sqlite"));
+    const auto file = tmp.filePath(QStringLiteral("episode.mkv"));
+    const auto external = tmp.filePath(QStringLiteral("external.mp4"));
+    if (!assertThat(writeVideo(file) && writeVideo(external), "Create test payloads")) return false;
+    {
+        Library db(dbPath);
+        bool success = assertThat(db.error().isEmpty(), "Open SQLite schema");
+        success &= assertThat(db.setFollowing({{"id", 42}, {"title", "Example"}}, true), "Store a follow");
+        success &= assertThat(db.putTask(42, 7, QStringLiteral("Example"), QStringLiteral("h1")), "Add task");
+        success &= assertThat(!db.putTask(42, 7, QStringLiteral("Example"), QStringLiteral("h2")), "Reject duplicate episode");
+        success &= assertThat(db.imported(QStringLiteral("h1"), file) && db.pending().isEmpty(), "Import final file and mark task ready");
+        success &= assertThat(db.setProgress(file, 123.5) && db.setKeep(file, true) && db.addExternal(external), "Save watched data");
+        success &= assertThat(db.setWatched(file, true) && db.setWatched(external, true), "Mark both test files watched");
+        success &= assertThat(db.cleanup(tmp.path(), 1, file) == 0 && QFile::exists(file) && QFile::exists(external),
+                              "Preserve recent, playing, retained and foreign files");
+        success &= assertThat(!db.redownload(42, 7), "Do not redownload an existing file");
+        if (!success) return false;
+    }
+    Library reopened(dbPath);
+    bool success = assertThat(reopened.following().size() == 1 && reopened.hasHash(QStringLiteral("h1")), "Reopen saved state");
+    success &= assertThat(reopened.mediaByPath(file).value("position").toDouble() == 123.5, "Persist resume position");
+    success &= assertThat(!reopened.options().value("enabled").toBool(), "Cleanup disabled by default");
+    return success;
+}
+}
+
+int main(int argc, char **argv) {
+    QCoreApplication application(argc, argv);
+    const bool feed = feedTests();
+    const bool library = libraryTests();
+    return feed && library ? 0 : 1;
+}
