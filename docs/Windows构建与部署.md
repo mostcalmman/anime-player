@@ -66,7 +66,9 @@ pwsh -NoProfile -File scripts/Test-WindowsPackage.ps1 -PackageDirectory build/pa
 
 本机的 MSVC 使用简体中文诊断信息。若 Ninja 在变更头文件后未重新编译引用它的目标，构建时加 `-Clean`，发布构建使用全量编译。
 
-构建脚本使用 CMake、Ninja 和 v143 编译 Release，并运行 CTest。要使用具体 Windows SDK，可在构建和打包命令后加 `-SdkVersion 10.0.26100.0`。包内含 Qt 的 QML 模块、Windows 平台插件和 SQLite 驱动、与应用一起加载的 VC++ 运行库、libtorrent 及 libmpv。打包脚本在构建目录暂存依赖，并将 ZIP 和 SHA-256 写入输出目录。解压 ZIP 后双击 `AnimePlayer.exe` 启动。重复打包时可用 `-OutputDirectory` 指定新目录。
+构建脚本使用 CMake、Ninja 和 v143 编译 Release，并运行 CTest。要使用具体 Windows SDK，可在构建和打包命令后加 `-SdkVersion 10.0.26100.0`。包内含 Qt 的 QML 模块、Windows 平台插件和 SQLite 驱动、与应用一起加载的 VC++ 运行库、libtorrent 及 libmpv。打包脚本在构建目录暂存依赖，并将高压缩率 ZIP 和 SHA-256 写入输出目录。解压后双击 `AnimePlayer.exe` 启动。重复打包时可用 `-OutputDirectory` 指定新目录。
+
+传入 `-ArchiveFormat 7z` 时，使用 Windows 自带的 `tar.exe` 创建 LZMA2 归档。也可用 `tar.exe -xf <文件.7z>` 解压。ZIP 与 7z 使用相同的运行文件。Windows Qt Quick 和 libmpv 都使用 OpenGL，打包省去 DXC、QML 调试插件和其他数据库驱动，并保留 SQLite、软件 OpenGL 及经过验证的播放库。[Qt Windows 图形后端](https://doc.qt.io/qt-6.8/windows-graphics.html#dynamically-loading-opengl)
 
 打包后的冒烟测试打开窗口并检查首帧，从进程环境移除开发机的 Qt 和依赖搜索路径。传入 `-MediaFile 'E:\Media\sample.mp4'` 可验证本地视频播放。传入 `-Catalog` 可验证发布包读取实时 Bangumi 放送表。建议在一台未安装开发工具的 Windows 机器上重复 ZIP 解压与启动验证。
 

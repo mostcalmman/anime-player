@@ -3,7 +3,9 @@ param(
     [string]$BuildDirectory,
     [string]$OutputDirectory,
     [string]$VsPath,
-    [string]$SdkVersion
+    [string]$SdkVersion,
+    [ValidateSet('Zip', '7z')]
+    [string]$ArchiveFormat = 'Zip'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,7 +38,8 @@ if ($version -notmatch '^\d+(\.\d+)+$') { throw 'Could not identify the project 
 
 $destination = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
 $name = "AnimePlayer-$version-windows-x64"
-$archive = Join-Path $destination "$name.zip"
+$archiveName = "$name.$($ArchiveFormat.ToLowerInvariant())"
+$archive = Join-Path $destination $archiveName
 if ((Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath "$archive.sha256")) {
     throw "The package destination already exists. Pass a new OutputDirectory or move the previous package."
 }
@@ -49,7 +52,7 @@ $stagingRoot = $null
 try {
     $stagingRoot = (New-Item -ItemType Directory -Path (Join-Path $build "package-$([guid]::NewGuid().ToString('N'))")).FullName
     $stage = (New-Item -ItemType Directory -Path (Join-Path $stagingRoot $name)).FullName
-    $stagedArchive = Join-Path $stagingRoot "$name.zip"
+    $stagedArchive = Join-Path $stagingRoot $archiveName
     $env:Path = (Join-Path $qt 'bin') + ';' + ($runtimeDirectories -join ';') + ';' + $oldPath
     Invoke-NativeTool $cmake @('--install', $build, '--prefix', $stage, '--config', $cache['CMAKE_BUILD_TYPE'])
     $imports = [Collections.Generic.Queue[string]]::new()
@@ -78,11 +81,25 @@ try {
         throw 'The package is missing the libtorrent DLL.'
     }
     $deploy = Join-Path $qt 'bin/windeployqt.exe'
+    # The Qt Quick and mpv renderers both use OpenGL. Keep Qt's software OpenGL fallback.
     Invoke-NativeTool $deploy @(
         '--release', '--no-compiler-runtime', '--no-translations', '--verbose', '0',
+        '--no-system-dxc-compiler',
         '--qmldir', (Join-Path $project 'ui'),
         '--dir', $stage, (Join-Path $stage 'AnimePlayer.exe')
     )
+    # Release builds use SQLite and do not enable QML debugging. Qt's dependency
+    # scan can still deploy these plugins, so filter the staged files explicitly.
+    foreach ($plugin in @('qsqlmimer.dll', 'qsqlodbc.dll', 'qsqlpsql.dll')) {
+        $path = Join-Path $stage "sqldrivers/$plugin"
+        if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
+    }
+    $tooling = Join-Path $stage 'qmltooling'
+    if (Test-Path -LiteralPath $tooling -PathType Container) {
+        Get-ChildItem -LiteralPath $tooling -Filter 'qmldbg_*.dll' -File | ForEach-Object {
+            Remove-Item -LiteralPath $_.FullName
+        }
+    }
 
     $redistRoot = Join-Path $visualStudio 'VC/Redist/MSVC'
     $runtimeDirectory = Get-ChildItem -LiteralPath $redistRoot -Directory |
@@ -123,9 +140,17 @@ try {
     $documentation = New-Item -ItemType Directory -Path (Join-Path $stage 'docs')
     Get-ChildItem -LiteralPath (Join-Path $project 'docs') -Filter '*.md' -File |
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $documentation.FullName }
-    Compress-Archive -LiteralPath $stage -DestinationPath $stagedArchive -CompressionLevel Optimal
+    if ($ArchiveFormat -eq '7z') {
+        $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
+        if (!(Test-Path -LiteralPath $tar -PathType Leaf)) { throw 'Windows tar.exe is required to create a 7z package.' }
+        Invoke-NativeTool $tar @('--format', '7zip', '--options', '7zip:compression=lzma2,7zip:compression-level=7',
+            '-c', '-f', $stagedArchive, '-C', $stagingRoot, $name)
+    } else {
+        [IO.Compression.ZipFile]::CreateFromDirectory($stage, $stagedArchive,
+            [IO.Compression.CompressionLevel]::SmallestSize, $true)
+    }
     $hash = (Get-FileHash -LiteralPath $stagedArchive -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$hash  $name.zip" | Set-Content -LiteralPath "$stagedArchive.sha256" -Encoding ascii
+    "$hash  $archiveName" | Set-Content -LiteralPath "$stagedArchive.sha256" -Encoding ascii
     [IO.File]::Move($stagedArchive, $archive)
     [IO.File]::Move("$stagedArchive.sha256", "$archive.sha256")
     Write-Output $archive
