@@ -1,10 +1,13 @@
 #include "controller.h"
+#include "covercache.h"
 #include "discovery.h"
 #include "featured.h"
 #include "player.h"
 
 #include <QApplication>
 #include <QDir>
+#include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QIcon>
 #include <QJsonArray>
@@ -13,12 +16,27 @@
 #include <QMenu>
 #include <QPainter>
 #include <QPixmap>
+#include <QRegularExpression>
 #include <QStyle>
+#include <QTemporaryFile>
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
 namespace {
+QString seriesDirectoryName(QString title, int subject) {
+    static const QRegularExpression invalid(QStringLiteral(R"([\x00-\x1f\\/:*?"<>|])"));
+    static const QRegularExpression reserved(QStringLiteral(R"(^(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(?:\.|$))"),
+                                             QRegularExpression::CaseInsensitiveOption);
+    title.replace(invalid, QStringLiteral("_"));
+    title = title.simplified().left(80);
+    if (!title.isEmpty() && title.back().isHighSurrogate()) title.chop(1);
+    while (title.endsWith(u' ') || title.endsWith(u'.')) title.chop(1);
+    if (title.isEmpty()) title = QStringLiteral("番剧");
+    if (reserved.match(title).hasMatch()) title.prepend(u'_');
+    return QStringLiteral("%1 [%2]").arg(title).arg(subject);
+}
+
 QList<Episode> decodeEpisodes(const QByteArray &data) {
     QList<Episode> result;
     const auto episodes = QJsonDocument::fromJson(data).object().value("data").toArray();
@@ -62,7 +80,7 @@ Controller::Controller(QString dataDirectory, Player *player, bool schedule, QOb
     if (mode == QStringLiteral("schedule")) discoveryMode_ = mode;
     const auto sort = discover.value("sort").toString();
     if (sort == QStringLiteral("score") || sort == QStringLiteral("name")) sortMode_ = sort;
-    discoveryFilters_ = discover.value("filters").toObject().toVariantMap();
+    discoveryFilters_ = normalizedDiscoveryFilters(discover.value("filters").toObject().toVariantMap());
     const auto shelf = QJsonDocument::fromJson(library_.cached(QStringLiteral("featured:anime"))).object();
     featured_ = shelf.value("items").toArray().toVariantList();
     featuredUpdated_ = QDateTime::fromString(shelf.value("time").toString(), Qt::ISODate);
@@ -71,8 +89,17 @@ Controller::Controller(QString dataDirectory, Player *player, bool schedule, QOb
     discoveryUpdate_.setInterval(180);
     connect(&discoveryUpdate_, &QTimer::timeout, this, &Controller::arrangeCards);
     scheduler_.setInterval(30 * 60 * 1000);
-    connect(&scheduler_, &QTimer::timeout, this, [this] { refresh(); cleanNow(); });
-    if (schedule) scheduler_.start();
+    connect(&scheduler_, &QTimer::timeout, this, [this] {
+        refresh();
+        cleanNow();
+        if (cacheCleanupEnabled()) cleanCache(cacheKeepDays());
+    });
+    cacheStatsTimer_.setInterval(15000);
+    connect(&cacheStatsTimer_, &QTimer::timeout, this, &Controller::storageChanged);
+    if (schedule) {
+        scheduler_.start();
+        cacheStatsTimer_.start();
+    }
     watchClock_.start();
     connect(player_, &Player::positionChanged, this, &Controller::updateProgress);
     connect(player_, &Player::playbackEnded, this, [this] { storeWatch(); });
@@ -99,11 +126,13 @@ Controller::Controller(QString dataDirectory, Player *player, bool schedule, QOb
     });
     connect(&downloader_, &Downloader::completed, this, [this](const QString &hash, const QString &path) {
         taskStatus_.remove(hash);
+        const auto task = library_.taskByHash(hash);
         if (!library_.imported(hash, path)) {
             library_.setTaskState(hash, QStringLiteral("failed"), QStringLiteral("无法写入本地片库"));
             notifyLibrary();
             return;
         }
+        if (!keepTorrents()) downloader_.removeSeed(hash, task.value("seed_folder").toString());
         setNotice(QStringLiteral("新剧集已下载并加入片库"));
         if (tray_.isVisible() && window_ && !window_->isVisible())
             tray_.showMessage(QStringLiteral("Anime Player"), notice_);
@@ -114,9 +143,10 @@ Controller::Controller(QString dataDirectory, Player *player, bool schedule, QOb
         for (const auto &item : library_.pending()) {
             const auto task = item.toMap();
             if (task.value("state") == QStringLiteral("queued") || task.value("state") == QStringLiteral("downloading"))
-                downloader_.enqueue(task.value("hash").toString());
+                enqueueTask(task);
         }
         cleanNow();
+        if (cacheCleanupEnabled()) cleanCache(cacheKeepDays());
         refresh();
     });
 }
@@ -263,6 +293,79 @@ bool Controller::isFollowing() const {
 }
 bool Controller::cleanupEnabled() const { return library_.options().value("enabled").toBool(); }
 int Controller::keepDays() const { return library_.options().value("days", 7).toInt(); }
+QString Controller::mediaDirectory() const {
+    const auto configured = library_.storageOptions().value("media_directory").toString();
+    return configured.isEmpty() ? downloader_.root() : configured;
+}
+bool Controller::cacheCleanupEnabled() const { return library_.storageOptions().value("cache_enabled", true).toBool(); }
+int Controller::cacheKeepDays() const { return library_.storageOptions().value("cache_days", 7).toInt(); }
+bool Controller::keepTorrents() const { return library_.storageOptions().value("keep_torrents", false).toBool(); }
+
+qint64 Controller::cacheBytes() const {
+    const auto cache = QDir(directory_).filePath(QStringLiteral("cache"));
+    qint64 result = library_.cacheBytes();
+    if (QFileInfo(cache).isSymLink()) return result;
+    QDirIterator files(cache, QDir::Files | QDir::NoSymLinks | QDir::Hidden, QDirIterator::Subdirectories);
+    while (files.hasNext()) result += files.nextFileInfo().size();
+    return result;
+}
+
+void Controller::setMediaDirectory(const QUrl &url) {
+    const QFileInfo chosen(url.toLocalFile());
+    const auto path = chosen.canonicalFilePath();
+    const auto cache = QDir(directory_).filePath(QStringLiteral("cache"));
+    const auto cacheRelative = QDir(cache).relativeFilePath(path);
+    const bool insideCache = cacheRelative != QStringLiteral("..") &&
+        !cacheRelative.startsWith(QStringLiteral("../")) && !QDir::isAbsolutePath(cacheRelative);
+    QTemporaryFile probe(QDir(path).filePath(QStringLiteral(".animeplayer-write-XXXXXX")));
+    if (!url.isLocalFile() || !chosen.isDir() || path.isEmpty() || insideCache ||
+        !probe.open() || !library_.setMediaDirectory(path)) {
+        setNotice(QStringLiteral("无法使用所选的视频目录"));
+        return;
+    }
+    emit storageChanged();
+}
+
+void Controller::resetMediaDirectory() {
+    if (!library_.setMediaDirectory({})) setNotice(QStringLiteral("无法恢复默认视频目录"));
+    emit storageChanged();
+}
+
+void Controller::setCacheCleanup(bool enabled, int days) {
+    if (!library_.setCacheOptions(enabled, days)) setNotice(QStringLiteral("无法保存缓存清理选项"));
+    emit storageChanged();
+}
+
+void Controller::setKeepTorrents(bool keep) {
+    if (!library_.setKeepTorrents(keep)) setNotice(QStringLiteral("无法保存种子保留选项"));
+    emit storageChanged();
+}
+
+void Controller::cleanCache() {
+    cleanCache(0);
+    setNotice(QStringLiteral("已清理应用缓存"));
+}
+
+void Controller::cleanCache(int days) {
+    library_.cleanCache(days);
+    if (coverCache_) coverCache_->prune(days);
+    const auto cache = QDir(directory_).filePath(QStringLiteral("cache"));
+    const auto covers = QDir(cache).filePath(QStringLiteral("covers"));
+    const auto cutoff = QDateTime::currentDateTimeUtc().addDays(-days);
+    if (!QFileInfo(cache).isSymLink()) {
+        QDirIterator files(cache, QDir::Files | QDir::NoSymLinks | QDir::Hidden, QDirIterator::Subdirectories);
+        while (files.hasNext()) {
+            const auto info = files.nextFileInfo();
+            if (info.absolutePath() == covers) continue;
+            if (days == 0 || info.lastModified() <= cutoff) QFile::remove(info.absoluteFilePath());
+        }
+    }
+    emit storageChanged();
+}
+
+void Controller::enqueueTask(const QVariantMap &task) {
+    downloader_.enqueue(task.value("hash").toString(), task.value("destination").toString(), task.value("seed_folder").toString());
+}
 
 void Controller::showCalendar() {
     requestCards(QStringLiteral("calendar"), true);
@@ -291,6 +394,7 @@ void Controller::refreshFeatured() {
             const QJsonObject cache{{"time", featuredUpdated_.toString(Qt::ISODate)},
                                     {"items", QJsonArray::fromVariantList(featured_)}};
             library_.cache(QStringLiteral("featured:anime"), QJsonDocument(cache).toJson(QJsonDocument::Compact));
+            prepareMetadata();
         }
         emit featuredChanged();
     });
@@ -372,11 +476,7 @@ void Controller::setSortMode(const QString &mode) {
 }
 
 void Controller::setDiscoveryFilters(const QVariantMap &filters) {
-    QVariantMap accepted;
-    for (const auto &key : {"tv", "movie", "ova", "japanese", "chinese"})
-        accepted.insert(key, qBound(0, filters.value(key).toInt(), 2));
-    accepted.insert("patternMode", qBound(0, filters.value("patternMode").toInt(), 4));
-    accepted.insert("pattern", filters.value("pattern").toString().left(128));
+    auto accepted = normalizedDiscoveryFilters(filters);
     if (accepted == discoveryFilters_) return;
     discoveryFilters_ = std::move(accepted);
     saveDiscoveryOptions();
@@ -384,31 +484,54 @@ void Controller::setDiscoveryFilters(const QVariantMap &filters) {
     prepareMetadata();
 }
 
+bool Controller::discoveryEnriching() const {
+    return usesDiscoveryMetadata(discoveryFilters_) && (pendingMetadata_ > 0 || !metadataQueue_.isEmpty());
+}
+
 void Controller::prepareMetadata() {
     metadataQueue_.clear();
+    const auto now = QDateTime::currentDateTimeUtc();
+    const auto prepareSubject = [this, &now](int subject) {
+        if (subject <= 0 || metadata_.contains(subject) || metadataRequested_.contains(subject) ||
+            metadataRetryAfter_.value(subject) > now || metadataQueue_.contains(subject)) return;
+        const auto key = QStringLiteral("subject:") + QString::number(subject);
+        const auto existing = QJsonDocument::fromJson(library_.cached(key)).object();
+        if (existing.value("id").toInt() == subject) {
+            metadata_.insert(subject, discoveryMetadata(existing));
+            discoveryUpdate_.start();
+        } else {
+            metadataQueue_.enqueue(subject);
+        }
+    };
+    for (const auto &row : featured_) prepareSubject(row.toMap().value("id").toInt());
+    localizeFeaturedCards();
     if (usesDiscoveryMetadata(discoveryFilters_)) {
-        const auto now = QDateTime::currentDateTimeUtc();
         const bool formatActive = discoveryFilters_.value("tv").toInt() ||
                                   discoveryFilters_.value("movie").toInt() || discoveryFilters_.value("ova").toInt();
         const bool regionActive = discoveryFilters_.value("japanese").toInt() || discoveryFilters_.value("chinese").toInt();
         for (const auto &row : rawCards_) {
             const auto card = row.toMap();
-            const auto subject = card.value("id").toInt();
-            if (subject <= 0 || metadata_.contains(subject) || metadataRequested_.contains(subject) ||
-                metadataRetryAfter_.value(subject) > now) continue;
             if ((!formatActive || card.contains("format")) && (!regionActive || card.contains("regions"))) continue;
-            const auto key = QStringLiteral("subject:") + QString::number(subject);
-            const auto existing = QJsonDocument::fromJson(library_.cached(key)).object();
-            if (existing.value("id").toInt() == subject) {
-                metadata_.insert(subject, discoveryMetadata(existing));
-                discoveryUpdate_.start();
-            } else {
-                metadataQueue_.enqueue(subject);
-            }
+            prepareSubject(card.value("id").toInt());
         }
-        fetchMoreMetadata();
     }
+    fetchMoreMetadata();
     emit discoveryChanged();
+}
+
+void Controller::localizeFeaturedCards() {
+    bool changed = false;
+    for (auto &row : featured_) {
+        const auto card = row.toMap();
+        const auto found = metadata_.constFind(card.value("id").toInt());
+        if (found == metadata_.cend()) continue;
+        auto localized = localizeFeaturedCard(card, *found);
+        if (localized != card) {
+            row = std::move(localized);
+            changed = true;
+        }
+    }
+    if (changed) emit featuredChanged();
 }
 
 void Controller::fetchMoreMetadata() {
@@ -425,6 +548,7 @@ void Controller::fetchMoreMetadata() {
             if (error.isEmpty() && fields.value("id").toInt() == subject) {
                 library_.cache(QStringLiteral("subject:") + QString::number(subject), bytes);
                 metadata_.insert(subject, discoveryMetadata(fields));
+                localizeFeaturedCards();
                 discoveryUpdate_.start();
                 QTimer::singleShot(300, this, &Controller::fetchMoreMetadata);
             } else {
@@ -709,12 +833,15 @@ void Controller::addCandidate(const QVariantMap &card, const Release &release, D
                                   existing.value("state").toString() == QStringLiteral("ready");
         if (!hash.isEmpty() && (existing.isEmpty() || replaceReady)) {
             const bool newHash = !library_.hasHash(hash) || (replaceReady && existing.value("hash").toString() == hash);
-            if (!newHash || !downloader_.saveSeed(hash, seed) ||
-                !library_.putTask(release.subject, release.episode, card.value("title").toString(), hash, replaceReady))
+            const auto title = card.value("title").toString();
+            const auto folder = library_.seriesFolder(release.subject, seriesDirectoryName(title, release.subject));
+            const auto destination = QDir(mediaDirectory()).filePath(folder);
+            if (!newHash || folder.isEmpty() || !downloader_.saveSeed(hash, seed, folder) ||
+                !library_.putTask(release.subject, release.episode, title, hash, replaceReady, destination, folder))
                 problem = QStringLiteral("无法保存下载任务");
             else {
                 sourceStatus_[release.subject] = QStringLiteral("第 %1 集已加入下载队列").arg(release.episode);
-                downloader_.enqueue(hash);
+                enqueueTask(library_.taskByHash(hash));
             }
         }
         if (!problem.isEmpty()) {
@@ -733,7 +860,7 @@ void Controller::retry(const QString &hash) {
         const auto row = item.toMap();
         if (row.value("hash") == hash && row.value("state") == QStringLiteral("failed")) {
             library_.setTaskState(hash, QStringLiteral("queued"));
-            downloader_.enqueue(hash);
+            enqueueTask(row);
             notifyLibrary();
             break;
         }
@@ -797,11 +924,15 @@ void Controller::playPath(const QString &path) {
         row = library_.mediaByPath(path);
     }
     trackedPath_ = file.canonicalFilePath();
-    coverageKey_ = QStringLiteral("watch:%1:%2:%3").arg(trackedPath_).arg(file.size()).arg(file.lastModified().toMSecsSinceEpoch());
+    const auto mtime = file.lastModified().toMSecsSinceEpoch();
+    coverageKey_ = QStringLiteral("watch:%1:%2:%3").arg(library_.persistentPath(trackedPath_)).arg(file.size()).arg(mtime);
     lastPosition_ = -1;
     lastSavedPosition_ = -1;
     watchedIntervals_.clear();
-    const auto coverage = QJsonDocument::fromJson(library_.cached(coverageKey_)).array();
+    auto trackedCoverage = library_.cached(coverageKey_);
+    if (trackedCoverage.isEmpty()) trackedCoverage = library_.cached(
+        QStringLiteral("watch:%1:%2:%3").arg(trackedPath_).arg(file.size()).arg(mtime));
+    const auto coverage = QJsonDocument::fromJson(trackedCoverage).array();
     for (const auto &item : coverage) {
         const auto range = item.toArray();
         if (range.size() != 2) continue;

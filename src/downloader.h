@@ -16,8 +16,9 @@ public:
                         Network network = Network::Normal);
     ~Downloader() override;
     static QString inspect(const QByteArray &data, QString *error);
-    bool saveSeed(const QString &hash, const QByteArray &data);
-    void enqueue(const QString &hash);
+    bool saveSeed(const QString &hash, const QByteArray &data, const QString &seedFolder = {});
+    void removeSeed(const QString &hash, const QString &seedFolder);
+    void enqueue(const QString &hash, const QString &destination = {}, const QString &seedFolder = {});
     void cancel(const QString &hash);
     void shutdown();
     bool busy() const;
@@ -28,6 +29,11 @@ signals:
     void failed(QString hash, QString reason);
     void idle();
 private:
+    struct Job {
+        QString hash;
+        QString destination;
+        QString seedFolder;
+    };
     struct Work;
     void next();
     void tick();
@@ -35,10 +41,10 @@ private:
     void settle();
     void finish();
     void fail(const QString &reason);
-    QString stateFile(const QString &hash, const QString &extension) const;
+    QString stateFile(const QString &hash, const QString &extension, const QString &seedFolder = {}) const;
     QString stateDirectory_;
     QString mediaDirectory_;
-    QQueue<QString> queue_;
+    QQueue<Job> queue_;
     std::unique_ptr<libtorrent::session> session_;
     std::unique_ptr<Work> work_;
     QThread *closing_ = nullptr;

@@ -2,7 +2,9 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QRegularExpression>
 #include <QTcpServer>
@@ -89,8 +91,10 @@ int main(int argc, char **argv) {
     });
     Downloader downloader(scratch.filePath(QStringLiteral("seeds")), scratch.filePath(QStringLiteral("media")),
                           nullptr, Downloader::Network::Loopback);
+    const auto series = QStringLiteral("Example [42]");
+    const auto destination = scratch.filePath(QStringLiteral("alternate/Example [42]"));
     int received = 0;
-    QObject::connect(&downloader, &Downloader::completed, &application, [&](const QString &, const QString &path) {
+    QObject::connect(&downloader, &Downloader::completed, &application, [&](const QString &hash, const QString &path) {
         QFile file(path);
         const bool opened = file.open(QIODevice::ReadOnly);
         const QByteArray actual = opened ? file.readAll() : QByteArray();
@@ -99,6 +103,19 @@ int main(int argc, char **argv) {
                          int(opened), static_cast<long long>(actual.size()), static_cast<long long>(payload.size()));
             application.exit(2);
         } else {
+            if (QFileInfo(path).fileName() == QStringLiteral("second.mkv")) {
+                const auto storedSeed = scratch.filePath(QStringLiteral("seeds/%1/%2.torrent").arg(series, hash));
+                const auto expectedMedia = QDir(destination).filePath(hash + QStringLiteral("/second.mkv"));
+                if (!QFile::exists(storedSeed) || QFileInfo(path).canonicalFilePath() != QFileInfo(expectedMedia).canonicalFilePath()) {
+                    application.exit(8);
+                    return;
+                }
+                downloader.removeSeed(hash, series);
+                if (QFile::exists(storedSeed)) {
+                    application.exit(9);
+                    return;
+                }
+            }
             ++received;
         }
     });
@@ -135,12 +152,14 @@ int main(int argc, char **argv) {
             }
             QString problem;
             const auto hash = Downloader::inspect(data, &problem);
-            if (hash.isEmpty() || !downloader.saveSeed(hash, data)) {
+            const bool organized = filename == "second.mkv";
+            const auto seedFolder = organized ? series : QString();
+            if (hash.isEmpty() || !downloader.saveSeed(hash, data, seedFolder)) {
                 std::fprintf(stderr, "Invalid fixture: %s\n", qPrintable(problem));
                 application.exit(4);
                 return;
             }
-            downloader.enqueue(hash);
+            downloader.enqueue(hash, organized ? destination : QString(), seedFolder);
         }
     });
     QTimer::singleShot(32000, &application, [&] {

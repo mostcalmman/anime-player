@@ -12,6 +12,7 @@
 #include <functional>
 
 class Player;
+class CoverCache;
 
 class Controller final : public QObject {
     Q_OBJECT
@@ -35,10 +36,16 @@ class Controller final : public QObject {
     Q_PROPERTY(bool cleanupEnabled READ cleanupEnabled NOTIFY libraryChanged)
     Q_PROPERTY(int keepDays READ keepDays NOTIFY libraryChanged)
     Q_PROPERTY(QString dataDirectory READ dataDirectory CONSTANT)
+    Q_PROPERTY(QString mediaDirectory READ mediaDirectory NOTIFY storageChanged)
+    Q_PROPERTY(bool cacheCleanupEnabled READ cacheCleanupEnabled NOTIFY storageChanged)
+    Q_PROPERTY(int cacheKeepDays READ cacheKeepDays NOTIFY storageChanged)
+    Q_PROPERTY(qint64 cacheBytes READ cacheBytes NOTIFY storageChanged)
+    Q_PROPERTY(bool keepTorrents READ keepTorrents NOTIFY storageChanged)
 
 public:
     Controller(QString dataDirectory, Player *player, bool schedule = true, QObject *parent = nullptr);
     void setWindow(QWindow *window);
+    void setCoverCache(CoverCache *cache) { coverCache_ = cache; }
     QString storageError() const { return library_.error(); }
     QVariantList catalog() const { return cards_; }
     QVariantList featured() const { return featured_; }
@@ -48,7 +55,7 @@ public:
     QString sortMode() const { return sortMode_; }
     QVariantMap discoveryFilters() const { return discoveryFilters_; }
     QString filterError() const { return filterError_; }
-    bool discoveryEnriching() const { return pendingMetadata_ > 0 || !metadataQueue_.isEmpty(); }
+    bool discoveryEnriching() const;
     QVariantList follows() const;
     QVariantList media() const;
     QVariantList tasks() const;
@@ -60,6 +67,11 @@ public:
     bool cleanupEnabled() const;
     int keepDays() const;
     QString dataDirectory() const { return directory_; }
+    QString mediaDirectory() const;
+    bool cacheCleanupEnabled() const;
+    int cacheKeepDays() const;
+    qint64 cacheBytes() const;
+    bool keepTorrents() const;
 
     Q_INVOKABLE void showCalendar();
     Q_INVOKABLE void search(const QString &keyword);
@@ -81,6 +93,11 @@ public:
     Q_INVOKABLE bool suspendWindow();
     Q_INVOKABLE void quit();
     Q_INVOKABLE void cleanNow();
+    Q_INVOKABLE void setMediaDirectory(const QUrl &url);
+    Q_INVOKABLE void resetMediaDirectory();
+    Q_INVOKABLE void setCacheCleanup(bool enabled, int days);
+    Q_INVOKABLE void cleanCache();
+    Q_INVOKABLE void setKeepTorrents(bool keep);
 
 signals:
     void catalogChanged();
@@ -89,6 +106,7 @@ signals:
     void libraryChanged();
     void detailChanged();
     void statusChanged();
+    void storageChanged();
 
 private:
     using EpisodeList = QList<Episode>;
@@ -109,6 +127,7 @@ private:
     void prepareMetadata();
     void fetchMoreMetadata();
     void refreshFeatured();
+    void localizeFeaturedCards();
     void updateEpisodes(int subject, EpisodeCallback callback);
     EpisodeList listedEpisodes() const;
     void refreshDetailSource(int subject);
@@ -127,13 +146,17 @@ private:
     void updateProgress();
     void storeWatch();
     void revealWindow();
+    void cleanCache(int days);
+    void enqueueTask(const QVariantMap &task);
 
     QString directory_;
     Player *player_;
+    CoverCache *coverCache_ = nullptr;
     Library library_;
     Catalog catalog_;
     Downloader downloader_;
     QTimer scheduler_;
+    QTimer cacheStatsTimer_;
     QSystemTrayIcon tray_;
     QPointer<QWindow> window_;
     QVariantList cards_;

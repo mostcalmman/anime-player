@@ -74,3 +74,13 @@ QVariantList parseFeaturedAnime(const QByteArray &html) {
     }
     return {};
 }
+
+QVariantMap localizeFeaturedCard(QVariantMap card, const QVariantMap &metadata) {
+    const auto localized = metadata.value(QStringLiteral("localizedTitle")).toString();
+    if (!localized.isEmpty()) card.insert(QStringLiteral("title"), localized);
+    const auto original = metadata.value(QStringLiteral("originalTitle")).toString();
+    if (!original.isEmpty()) card.insert(QStringLiteral("originalTitle"), original);
+    if (metadata.contains(QStringLiteral("score")))
+        card.insert(QStringLiteral("score"), metadata.value(QStringLiteral("score")));
+    return card;
+}

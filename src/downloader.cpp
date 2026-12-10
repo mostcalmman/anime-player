@@ -123,6 +123,7 @@ bool writeFile(const QString &path, const QByteArray &contents) {
 
 struct Downloader::Work {
     QString hash;
+    QString seedFolder;
     QString video;
     QString directory;
     qint64 videoSize = 0;
@@ -151,26 +152,43 @@ Downloader::~Downloader() {
     }
 }
 bool Downloader::busy() const { return work_ || !queue_.empty() || closing_ || session_; }
-QString Downloader::stateFile(const QString &hash, const QString &extension) const {
-    return QDir(stateDirectory_).filePath(hash + extension);
+QString Downloader::stateFile(const QString &hash, const QString &extension, const QString &seedFolder) const {
+    if (seedFolder.isEmpty()) return QDir(stateDirectory_).filePath(hash + extension);
+    if (!safePath(seedFolder) || seedFolder.contains(u'/')) return {};
+    const auto folder = QDir(stateDirectory_).filePath(seedFolder);
+    const auto canonicalRoot = QDir(stateDirectory_).canonicalPath();
+    if (canonicalRoot.isEmpty() || QDir(folder).canonicalPath() != QDir(canonicalRoot).filePath(seedFolder)) return {};
+    return QDir(folder).filePath(hash + extension);
 }
 QString Downloader::inspect(const QByteArray &data, QString *error) {
     return inspectSeed(data, error).hash;
 }
-bool Downloader::saveSeed(const QString &hash, const QByteArray &data) {
-    return validHash(hash) && writeFile(stateFile(hash, QStringLiteral(".torrent")), data);
+bool Downloader::saveSeed(const QString &hash, const QByteArray &data, const QString &seedFolder) {
+    if (!validHash(hash)) return false;
+    if (!seedFolder.isEmpty() && (!safePath(seedFolder) || seedFolder.contains(u'/') ||
+        !QDir(stateDirectory_).mkpath(seedFolder))) return false;
+    const auto path = stateFile(hash, QStringLiteral(".torrent"), seedFolder);
+    return !path.isEmpty() && !QFileInfo(path).isSymLink() && writeFile(path, data);
 }
-void Downloader::enqueue(const QString &hash) {
-    if (quitting_ || !validHash(hash) || (work_ && work_->hash == hash) || queue_.contains(hash)) return;
-    queue_.enqueue(hash);
+void Downloader::removeSeed(const QString &hash, const QString &seedFolder) {
+    if (!validHash(hash)) return;
+    const auto path = stateFile(hash, QStringLiteral(".torrent"), seedFolder);
+    if (!path.isEmpty()) QFile::remove(path);
+    if (!seedFolder.isEmpty() && !path.isEmpty()) QDir(stateDirectory_).rmdir(seedFolder);
+}
+void Downloader::enqueue(const QString &hash, const QString &destination, const QString &seedFolder) {
+    if (quitting_ || !validHash(hash) || (work_ && work_->hash == hash) ||
+        std::any_of(queue_.cbegin(), queue_.cend(), [&hash](const Job &job) { return job.hash == hash; })) return;
+    queue_.enqueue({hash, destination, seedFolder});
     next();
 }
 
 void Downloader::next() {
     if (work_ || closing_ || quitting_) return;
     while (!queue_.isEmpty()) {
-        const auto hash = queue_.dequeue();
-        QFile seed(stateFile(hash, QStringLiteral(".torrent")));
+        const auto job = queue_.dequeue();
+        const auto &hash = job.hash;
+        QFile seed(stateFile(hash, QStringLiteral(".torrent"), job.seedFolder));
         QString problem;
         Selection selection;
         if (seed.open(QIODevice::ReadOnly)) selection = inspectSeed(seed.read(4 * 1024 * 1024 + 1), &problem);
@@ -178,18 +196,19 @@ void Downloader::next() {
             emit failed(hash, problem.isEmpty() ? QStringLiteral("种子文件不存在或已改变") : problem);
             continue;
         }
-        const auto directory = QDir(mediaDirectory_).filePath(hash);
-        if (QFileInfo(directory).isSymLink() || !QDir().mkpath(directory)) {
+        const auto destination = job.destination.isEmpty() ? mediaDirectory_ : job.destination;
+        const auto directory = QDir(destination).filePath(hash);
+        if (QFileInfo(destination).isSymLink() || QFileInfo(directory).isSymLink() || !QDir().mkpath(directory)) {
             emit failed(hash, QStringLiteral("无法创建下载目录"));
             continue;
         }
-        const auto canonicalRoot = QDir(mediaDirectory_).canonicalPath();
+        const auto canonicalRoot = QDir(destination).canonicalPath();
         if (QDir(directory).canonicalPath() != QDir(canonicalRoot).filePath(hash)) {
             emit failed(hash, QStringLiteral("下载目录已被重定向"));
             continue;
         }
         const QStorageInfo storage(directory);
-        QFile resume(stateFile(hash, QStringLiteral(".fastresume")));
+        QFile resume(stateFile(hash, QStringLiteral(".fastresume"), job.seedFolder));
         if (resume.open(QIODevice::ReadOnly)) {
             lt::error_code code;
             const auto bytes = resume.read(4 * 1024 * 1024 + 1);
@@ -239,6 +258,7 @@ void Downloader::next() {
         }
         work_ = std::make_unique<Work>();
         work_->hash = hash;
+        work_->seedFolder = job.seedFolder;
         work_->video = selection.video;
         work_->directory = directory;
         work_->videoSize = selection.videoSize;
@@ -259,7 +279,7 @@ void Downloader::tick() {
         if (const auto *resume = lt::alert_cast<lt::save_resume_data_alert>(alert)) {
             if (resume->handle != work_->handle) continue;
             const auto bytes = lt::write_resume_data_buf(resume->params);
-            writeFile(stateFile(work_->hash, QStringLiteral(".fastresume")), {bytes.data(), qsizetype(bytes.size())});
+            writeFile(stateFile(work_->hash, QStringLiteral(".fastresume"), work_->seedFolder), {bytes.data(), qsizetype(bytes.size())});
         }
         if (const auto *finished = lt::alert_cast<lt::torrent_finished_alert>(alert)) {
             if (finished->handle == work_->handle) settle();
@@ -324,7 +344,7 @@ void Downloader::finish() {
     const auto taskRoot = QDir(task->directory).canonicalPath();
     const QFileInfo file(path);
     if (!taskRoot.isEmpty() && path.startsWith(taskRoot + u'/') && file.isFile() && file.size() == task->videoSize) {
-        QFile::remove(stateFile(task->hash, QStringLiteral(".fastresume")));
+        QFile::remove(stateFile(task->hash, QStringLiteral(".fastresume"), task->seedFolder));
         emit completed(task->hash, path);
     } else {
         emit failed(task->hash, QStringLiteral("无法核对完成的视频文件"));
@@ -340,7 +360,7 @@ void Downloader::fail(const QString &reason) {
     next();
 }
 void Downloader::cancel(const QString &hash) {
-    queue_.removeAll(hash);
+    queue_.removeIf([&hash](const Job &job) { return job.hash == hash; });
     if (work_ && work_->hash == hash) fail(QStringLiteral("已取消，可重新下载"));
 }
 void Downloader::closeSession() {
@@ -382,7 +402,7 @@ void Downloader::shutdown() {
                 if (const auto *resume = lt::alert_cast<lt::save_resume_data_alert>(alert)) {
                     if (resume->handle != work_->handle) continue;
                     const auto bytes = lt::write_resume_data_buf(resume->params);
-                    writeFile(stateFile(work_->hash, QStringLiteral(".fastresume")), {bytes.data(), qsizetype(bytes.size())});
+                    writeFile(stateFile(work_->hash, QStringLiteral(".fastresume"), work_->seedFolder), {bytes.data(), qsizetype(bytes.size())});
                     saved = true;
                 }
             }

@@ -134,7 +134,7 @@ MpvSession::MpvSession() {
         {"config", "no"}, {"load-scripts", "no"}, {"terminal", "no"},
         {"vo", "libmpv"}, {"hwdec", "auto-safe"}, {"idle", "yes"},
         {"keep-open", "no"}, {"ytdl", "no"}, {"autoload-files", "no"},
-        {"sub-auto", "no"}
+        {"sub-auto", "no"}, {"cache-on-disk", "no"}
     };
     for (const auto &[key, value] : options) {
         setOption(handle, key, value);

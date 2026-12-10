@@ -13,7 +13,6 @@
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
-#include <QStandardPaths>
 #include <QTemporaryDir>
 
 int main(int argc, char *argv[]) {
@@ -40,10 +39,11 @@ int main(int argc, char *argv[]) {
     const bool checkingCatalog = needsFeatured || arguments.isSet(smokeCatalog);
     const bool testing = arguments.isSet(smokeTest) || arguments.isSet(smokeVideo) || checkingCatalog;
     std::unique_ptr<QTemporaryDir> scratch;
-    auto directory = qEnvironmentVariable("ANIMEPLAYER_DATA_DIR",
-        QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+    auto portableRoot = QDir(QCoreApplication::applicationDirPath());
+    if (QFileInfo(portableRoot.filePath(QStringLiteral("portable-root"))).isFile()) portableRoot.cdUp();
+    auto directory = qEnvironmentVariable("ANIMEPLAYER_DATA_DIR", portableRoot.filePath(QStringLiteral("Local Data")));
     if (testing) {
-        scratch = std::make_unique<QTemporaryDir>();
+        scratch = std::make_unique<QTemporaryDir>(portableRoot.filePath(QStringLiteral(".anime-smoke-XXXXXX")));
         if (!scratch->isValid()) return 2;
         directory = scratch->path();
     }
@@ -53,8 +53,17 @@ int main(int argc, char *argv[]) {
         return 2;
     };
     if (directory.isEmpty() || !QDir().mkpath(directory)) return startupError(QStringLiteral("无法创建应用数据目录"));
+    directory = QDir(directory).canonicalPath();
     QLockFile lock(QDir(directory).filePath(QStringLiteral("application.lock")));
     if (!lock.tryLock()) return startupError(QStringLiteral("另一个 Anime Player 可能正在运行"));
+
+    const auto cache = QDir(QDir(directory).filePath(QStringLiteral("cache")));
+    if (!QDir().mkpath(cache.filePath(QStringLiteral("mpv"))) || !QDir().mkpath(cache.filePath(QStringLiteral("qml"))))
+        return startupError(QStringLiteral("无法创建应用缓存目录"));
+    qputenv("QML_DISK_CACHE_PATH", cache.filePath(QStringLiteral("qml")).toUtf8());
+    qputenv("MPV_HOME", cache.filePath(QStringLiteral("mpv")).toUtf8());
+    qputenv("QT_DISABLE_SHADER_DISK_CACHE", "1");
+    qputenv("QSG_RHI_DISABLE_DISK_CACHE", "1");
 
     Player playback;
     Controller controller(directory, &playback, !testing);
@@ -62,7 +71,9 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<VideoSurface>("Anime.Player", 1, 0, "VideoSurface");
     qmlRegisterType<DanmakuOverlay>("Anime.Player", 1, 0, "DanmakuOverlay");
     QQmlApplicationEngine engine;
-    engine.addImageProvider(QStringLiteral("covers"), new CoverCache(QDir(directory).filePath(QStringLiteral("covers"))));
+    auto *coverCache = new CoverCache(cache.filePath(QStringLiteral("covers")));
+    engine.addImageProvider(QStringLiteral("covers"), coverCache);
+    controller.setCoverCache(coverCache);
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
     engine.rootContext()->setContextProperty(QStringLiteral("playback"), &playback);
     engine.rootContext()->setContextProperty(QStringLiteral("smokeMode"), testing);

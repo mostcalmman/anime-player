@@ -94,11 +94,52 @@ bool libraryTests() {
                           "A cleaned episode can be downloaded again, even from the same torrent");
     return success;
 }
+bool portableStorageTests() {
+    QTemporaryDir scratch;
+    const auto original = scratch.filePath(QStringLiteral("Original Root/Local Data"));
+    const auto renamed = scratch.filePath(QStringLiteral("Renamed Root/Local Data"));
+    const auto folder = QStringLiteral("Example [42]");
+    const auto destination = QStringLiteral("media/Example [42]");
+    const auto relativeVideo = destination + QStringLiteral("/hash/episode.mp4");
+    if (!QDir(original).mkpath(destination + QStringLiteral("/hash")) ||
+        !writeVideo(QDir(original).filePath(relativeVideo))) return false;
+    {
+        Library db(QDir(original).filePath(QStringLiteral("library.sqlite")));
+        bool success = assertThat(db.error().isEmpty() && db.storageOptions().value("cache_enabled").toBool() &&
+                                  db.storageOptions().value("cache_days").toInt() == 7 &&
+                                  !db.storageOptions().value("keep_torrents").toBool(), "Portable storage defaults");
+        success &= assertThat(db.seriesFolder(42, folder) == folder &&
+                              db.seriesFolder(42, QStringLiteral("Renamed title [42]")) == folder, "Stable series directory");
+        success &= assertThat(db.setMediaDirectory(QDir(original).filePath(QStringLiteral("media"))) &&
+                              db.putTask(42, 1, "Example", "hash", false, QDir(original).filePath(destination), folder) &&
+                              db.imported("hash", QDir(original).filePath(relativeVideo)), "Import a portable managed download");
+        db.cache("subject:42", QByteArray("remote"));
+        db.cache("discovery:settings", QByteArray("persist"));
+        db.cache("watch:@portable/media/episode.mp4:10:0", QByteArray("persist"));
+        db.cache("subscription-floor:42", QByteArray("persist"));
+        db.cleanCache(7);
+        success &= assertThat(db.cacheBytes() == 6, "Fresh response is retained by automatic expiration");
+        db.cleanCache(0);
+        success &= assertThat(db.cacheBytes() == 0 && db.cached("subject:42").isEmpty() &&
+                              db.cached("discovery:settings") == "persist" &&
+                              db.cached("watch:@portable/media/episode.mp4:10:0") == "persist" &&
+                              db.cached("subscription-floor:42") == "persist", "Clear only discardable caches");
+        if (!success) return false;
+    }
+    if (!QDir(scratch.path()).rename(QStringLiteral("Original Root"), QStringLiteral("Renamed Root"))) return false;
+    Library reopened(QDir(renamed).filePath(QStringLiteral("library.sqlite")));
+    return assertThat(reopened.error().isEmpty() &&
+                      reopened.mediaByPath(QDir(renamed).filePath(relativeVideo)).value("episode").toInt() == 1 &&
+                      reopened.taskByHash("hash").value("destination").toString() == QDir(renamed).filePath(destination) &&
+                      reopened.storageOptions().value("media_directory").toString() == QDir(renamed).filePath(QStringLiteral("media")),
+                      "Resolve portable task, media, and settings after renaming the outer directory");
+}
 }
 
 int main(int argc, char **argv) {
     QCoreApplication application(argc, argv);
     const bool feed = feedTests();
     const bool library = libraryTests();
-    return feed && library ? 0 : 1;
+    const bool portable = portableStorageTests();
+    return feed && library && portable ? 0 : 1;
 }

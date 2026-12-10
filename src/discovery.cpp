@@ -16,7 +16,6 @@ using namespace Qt::StringLiterals;
 constexpr std::array<const char *, 3> formats{"tv", "movie", "ova"};
 constexpr std::array<const char *, 2> regions{"japanese", "chinese"};
 constexpr int include = 1;
-constexpr int exclude = 2;
 constexpr int includeRegex = 3;
 constexpr int excludeRegex = 4;
 
@@ -27,17 +26,13 @@ int selection(const QVariantMap &filters, const char *key) {
 template <size_t Count, typename Match>
 bool acceptsDimension(const QVariantMap &filters, const std::array<const char *, Count> &keys,
                       Match matches) {
-    bool hasInclusion = false;
-    bool included = false;
+    bool selected = false;
     for (const auto *key : keys) {
-        const int state = selection(filters, key);
-        if (state == exclude && matches(QString::fromLatin1(key))) return false;
-        if (state == include) {
-            hasInclusion = true;
-            included |= matches(QString::fromLatin1(key));
-        }
+        if (selection(filters, key) != include) continue;
+        if (matches(QString::fromLatin1(key))) return true;
+        selected = true;
     }
-    return !hasInclusion || included;
+    return !selected;
 }
 
 QString canonicalFormat(const QString &platform) {
@@ -103,6 +98,8 @@ QVariantMap discoveryMetadata(const QJsonObject &subject) {
     using namespace Qt::StringLiterals;
     QVariantMap result;
     if (subject.contains(u"name"_s)) result.insert(u"originalTitle"_s, subject.value(u"name"_s).toString());
+    const auto localized = subject.value(u"name_cn"_s).toString().trimmed();
+    if (!localized.isEmpty()) result.insert(u"localizedTitle"_s, localized);
     if (subject.contains(u"platform"_s)) {
         const auto platform = subject.value(u"platform"_s).toString();
         result.insert(u"platform"_s, platform);
@@ -113,6 +110,9 @@ QVariantMap discoveryMetadata(const QJsonObject &subject) {
     if (subject.contains(u"collection"_s))
         result.insert(u"popularity"_s, popularity(subject.value(u"collection"_s).toObject()));
     const auto rating = subject.value(u"rating"_s).toObject();
+    const auto score = rating.value(u"score"_s);
+    if (score.isDouble() && score.toDouble() >= 0 && score.toDouble() <= 10)
+        result.insert(u"score"_s, score.toDouble());
     if (rating.contains(u"total"_s)) result.insert(u"ratingCount"_s, rating.value(u"total"_s).toInteger());
     if (rating.contains(u"rank"_s) || subject.contains(u"rank"_s))
         result.insert(u"rank"_s, rating.value(u"rank"_s).toInt(subject.value(u"rank"_s).toInt()));
@@ -151,12 +151,18 @@ QVariantList decodeDiscoveryCards(const QByteArray &data, bool calendar) {
 }
 
 bool usesDiscoveryMetadata(const QVariantMap &filters) {
-    auto active = [&](const char *key) {
-        const auto state = selection(filters, key);
-        return state == include || state == exclude;
-    };
+    auto active = [&](const char *key) { return selection(filters, key) == include; };
     return std::any_of(formats.begin(), formats.end(), active) ||
            std::any_of(regions.begin(), regions.end(), active);
+}
+
+QVariantMap normalizedDiscoveryFilters(const QVariantMap &filters) {
+    QVariantMap result;
+    for (const auto *key : formats) result.insert(QString::fromLatin1(key), int(selection(filters, key) == include));
+    for (const auto *key : regions) result.insert(QString::fromLatin1(key), int(selection(filters, key) == include));
+    result.insert(QStringLiteral("patternMode"), qBound(0, selection(filters, "patternMode"), excludeRegex));
+    result.insert(QStringLiteral("pattern"), filters.value(QStringLiteral("pattern")).toString().left(128));
+    return result;
 }
 
 QVariantList arrangeDiscovery(QVariantList cards, const QString &mode, const QString &sort,

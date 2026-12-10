@@ -73,7 +73,6 @@ ApplicationWindow {
     readonly property var coverPalettes: [["#393150", "#20192d"], ["#2e3c56", "#181e32"], ["#394b4e", "#1a292d"], ["#4a3b52", "#2a1b30"], ["#4c3d4b", "#2f1e2d"]]
     readonly property var weekdays: ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"]
     readonly property var sortValues: ["popularity", "score", "name"]
-    readonly property var matchValues: ["不限", "包含", "排除"]
     readonly property var discoveryEntries: route !== "discover" ? [] : (app.catalog || [])
     readonly property bool scheduleView: homeDiscovery && app.discoveryMode === "schedule"
 
@@ -123,9 +122,9 @@ ApplicationWindow {
         };
     }
 
-    function setFacet(key, mode) {
+    function setFacet(key, checked) {
         const options = filterValues();
-        options[key] = mode;
+        options[key] = checked ? 1 : 0;
         app.setDiscoveryFilters(options);
     }
 
@@ -157,9 +156,30 @@ ApplicationWindow {
         function onMediaPathChanged() {
             if (playback.mediaPath) {
                 shell.danmakuOffset = 0;
+                shell.loadPlayingSubject(playback.mediaPath);
                 shell.enterPlayer();
             }
         }
+    }
+
+    function mediaEntry(path) {
+        if (!path)
+            return null;
+        return (app.media || []).find(function (entry) { return entry.path === path; }) || null;
+    }
+
+    function loadPlayingSubject(path) {
+        const entry = mediaEntry(path);
+        if (!entry || !entry.subject || Number((app.detail || {}).id) === Number(entry.subject))
+            return;
+        const subject = (app.catalog || []).concat(app.follows || []).find(function (card) {
+            return Number(card.id) === Number(entry.subject);
+        });
+        app.openSubject(subject || { id: entry.subject, title: entry.title });
+    }
+
+    function episodeNumber(number) {
+        return String(number).padStart(2, "0");
     }
 
     function go(routeName) {
@@ -394,19 +414,15 @@ ApplicationWindow {
         }
     }
 
-    component FacetSelect: DiscoverySelect {
+    component FacetSelect: CheckBox {
         id: facetChoice
         required property string facetKey
         required property string facetName
         objectName: "discoveryFacet-" + facetKey
-        Layout.preferredWidth: 110
-        model: shell.matchValues
-        currentIndex: shell.filterValues()[facetKey]
-        displayText: facetName + " · " + shell.matchValues[currentIndex]
+        text: facetName
+        checked: shell.filterValues()[facetKey] === 1
         Accessible.name: facetName + "筛选"
-        onActivated: function (index) {
-            shell.setFacet(facetKey, index);
-        }
+        onToggled: shell.setFacet(facetKey, checked)
     }
 
     component NavigationItem: Button {
@@ -657,23 +673,44 @@ ApplicationWindow {
         }
     }
 
+    component VideoControl: Button {
+        id: overlayButton
+        implicitHeight: 31
+        leftPadding: 7
+        rightPadding: 7
+        font.pixelSize: 13
+        opacity: enabled ? 1 : 0.48
+        contentItem: Text {
+            text: overlayButton.text
+            font: overlayButton.font
+            color: "#ffffff"
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            radius: 5
+            color: overlayButton.pressed ? "#70ffffff" : overlayButton.hovered || overlayButton.activeFocus ? "#38ffffff" : "transparent"
+        }
+    }
+
     component ProgressSlider: Slider {
         id: rail
         implicitHeight: 28
         leftPadding: 0
         rightPadding: 0
+        Accessible.name: "播放进度"
         background: Rectangle {
             x: rail.leftPadding
             y: rail.topPadding + (rail.availableHeight - height) / 2
             width: rail.availableWidth
             height: 4
             radius: 2
-            color: shell.paletteTrack
+            color: "#70ffffff"
             Rectangle {
                 width: rail.visualPosition * parent.width
                 height: parent.height
                 radius: parent.radius
-                color: shell.paletteAccent
+                color: "#b6a4ff"
             }
         }
         handle: Rectangle {
@@ -682,9 +719,9 @@ ApplicationWindow {
             width: 12
             height: 12
             radius: 6
-            color: shell.darkTheme ? "#ded4ff" : shell.paletteAccent
+            color: "#ded4ff"
             border.width: rail.activeFocus ? 1 : 0
-            border.color: shell.paletteText
+            border.color: "white"
         }
     }
 
@@ -1257,19 +1294,13 @@ ApplicationWindow {
                                 }
                             }
 
-                            RowLayout {
-                                visible: shell.route === "discover" && (shell.scheduleView || app.discoveryEnriching)
+                            Caption {
+                                visible: shell.route === "discover" && app.discoveryEnriching
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 30
                                 Layout.rightMargin: 30
-                                Caption {
-                                    Layout.fillWidth: true
-                                    text: shell.scheduleView ? "日期按 Bangumi 周表换算" : ""
-                                }
-                                Caption {
-                                    text: app.discoveryEnriching ? "正在补全番剧分类" : ""
-                                    visible: text.length > 0
-                                }
+                                horizontalAlignment: Text.AlignRight
+                                text: "正在补全番剧分类"
                             }
 
                             EmptyState {
@@ -1692,6 +1723,11 @@ ApplicationWindow {
                             id: settingsColumn
                             width: settingsScroll.availableWidth
                             spacing: 14
+                            FolderDialog {
+                                id: mediaFolderDialog
+                                title: "选择视频存放位置"
+                                onAccepted: app.setMediaDirectory(selectedFolder)
+                            }
                             Item {
                                 Layout.preferredHeight: 12
                             }
@@ -1809,6 +1845,124 @@ ApplicationWindow {
                                 }
                             }
 
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 30
+                                Layout.rightMargin: 30
+                                Layout.preferredHeight: storageColumn.implicitHeight + 30
+                                radius: 9
+                                color: shell.paletteSidebar
+                                border.color: shell.paletteStroke
+
+                                ColumnLayout {
+                                    id: storageColumn
+                                    anchors.fill: parent
+                                    anchors.margins: 15
+                                    spacing: 9
+                                    Label {
+                                        text: "存储位置"
+                                        color: shell.paletteText
+                                        font.bold: true
+                                        font.pixelSize: 16
+                                    }
+                                    Caption {
+                                        Layout.fillWidth: true
+                                        text: "应用数据 · " + app.dataDirectory
+                                        wrapMode: Text.WrapAnywhere
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Caption {
+                                            Layout.fillWidth: true
+                                            text: "视频 · " + app.mediaDirectory
+                                            wrapMode: Text.WrapAnywhere
+                                        }
+                                        Action {
+                                            text: "选择目录"
+                                            onClicked: mediaFolderDialog.open()
+                                        }
+                                        Action {
+                                            text: "恢复默认"
+                                            quiet: true
+                                            onClicked: app.resetMediaDirectory()
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Caption {
+                                            Layout.fillWidth: true
+                                            text: "下载完成后保留种子文件"
+                                        }
+                                        Switch {
+                                            checked: app.keepTorrents
+                                            Accessible.name: "下载完成后保留种子文件"
+                                            onToggled: app.setKeepTorrents(checked)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 30
+                                Layout.rightMargin: 30
+                                Layout.preferredHeight: cacheColumn.implicitHeight + 30
+                                radius: 9
+                                color: shell.paletteSidebar
+                                border.color: shell.paletteStroke
+
+                                ColumnLayout {
+                                    id: cacheColumn
+                                    anchors.fill: parent
+                                    anchors.margins: 15
+                                    spacing: 9
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: "缓存"
+                                            color: shell.paletteText
+                                            font.bold: true
+                                            font.pixelSize: 16
+                                        }
+                                        Caption {
+                                            readonly property real bytes: Number(app.cacheBytes) || 0
+                                            text: bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MiB"
+                                                  : bytes >= 1024 ? (bytes / 1024).toFixed(1) + " KiB" : bytes + " B"
+                                        }
+                                        Action {
+                                            text: "清理缓存"
+                                            quiet: true
+                                            onClicked: app.cleanCache()
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Caption {
+                                            Layout.fillWidth: true
+                                            text: "自动清理过期缓存"
+                                        }
+                                        Caption { text: "保留天数" }
+                                        SpinBox {
+                                            id: cacheDays
+                                            from: 1
+                                            to: 365
+                                            editable: true
+                                            value: app.cacheKeepDays
+                                            enabled: cacheCleanupSwitch.checked
+                                            Accessible.name: "缓存保留天数"
+                                            onValueModified: app.setCacheCleanup(cacheCleanupSwitch.checked, value)
+                                        }
+                                        Switch {
+                                            id: cacheCleanupSwitch
+                                            checked: app.cacheCleanupEnabled
+                                            Accessible.name: "自动清理过期缓存"
+                                            onToggled: app.setCacheCleanup(checked, cacheDays.value)
+                                        }
+                                    }
+                                }
+                            }
+
                             RowLayout {
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 30
@@ -1832,6 +1986,15 @@ ApplicationWindow {
                         anchors.margins: shell.isFullscreen ? 0 : 20
                         visible: shell.route === "player"
                         spacing: shell.isFullscreen ? 0 : 9
+                        onVisibleChanged: {
+                            if (visible)
+                                screen.revealControls();
+                            else
+                                controlsTimeout.stop();
+                        }
+                        readonly property var currentEntry: shell.mediaEntry(playback.mediaPath)
+                        readonly property bool hasEpisodeContext: !!currentEntry && Number(currentEntry.subject) > 0
+                            && Number(currentEntry.subject) === Number((app.detail || {}).id)
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -1843,31 +2006,78 @@ ApplicationWindow {
                                 onClicked: shell.go(shell.previousRoute)
                             }
                             Label {
+                                objectName: "playerTitle"
                                 Layout.fillWidth: true
                                 color: shell.paletteText
-                                font.pixelSize: 14
+                                font.pixelSize: 15
                                 font.bold: true
+                                textFormat: Text.PlainText
                                 elide: Text.ElideRight
-                                text: shell.nativePath(playback.mediaPath) || "播放"
-                            }
-                            Action {
-                                text: "打开视频"
-                                quiet: true
-                                onClicked: movieDialog.open()
+                                text: playing.currentEntry && playing.currentEntry.episode > 0
+                                      ? (playing.hasEpisodeContext ? app.detail.title : playing.currentEntry.title)
+                                        + " " + shell.episodeNumber(playing.currentEntry.episode)
+                                      : shell.nativePath(playback.mediaPath) || "播放"
                             }
                         }
 
                         RowLayout {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            spacing: 9
+                            spacing: shell.isFullscreen ? 0 : 9
                             Rectangle {
                                 id: screen
+                                objectName: "videoScreen"
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 color: "#08080c"
                                 border.color: shell.isFullscreen ? "transparent" : shell.paletteStroke
                                 clip: true
+
+                                property bool recentlyActive: true
+                                property real pendingSeek: -1
+                                readonly property bool controlsVisible: recentlyActive || playbackRail.dragging
+                                    || subtitleOptions.opened || danmakuOptions.opened || speedOptions.opened
+                                readonly property real displayPosition: playbackRail.dragging ? playbackRail.value
+                                    : pendingSeek >= 0 ? pendingSeek : playback.position
+
+                                function revealControls() {
+                                    recentlyActive = true;
+                                    if (playing.visible)
+                                        controlsTimeout.restart();
+                                }
+                                function seekTo(seconds) {
+                                    if (!playbackRail.enabled)
+                                        return;
+                                    pendingSeek = Math.max(0, Math.min(playback.duration, seconds));
+                                    seekTimeout.restart();
+                                    playback.seek(pendingSeek);
+                                }
+
+                                Timer {
+                                    id: controlsTimeout
+                                    objectName: "playbackControlsTimeout"
+                                    interval: 2500
+                                    onTriggered: screen.recentlyActive = false
+                                }
+                                Timer {
+                                    id: seekTimeout
+                                    interval: 1500
+                                    onTriggered: screen.pendingSeek = -1
+                                }
+                                Connections {
+                                    target: playback
+                                    function onPositionChanged() {
+                                        if (screen.pendingSeek >= 0 && Math.abs(playback.position - screen.pendingSeek) < 0.8) {
+                                            screen.pendingSeek = -1;
+                                            seekTimeout.stop();
+                                        }
+                                    }
+                                    function onMediaPathChanged() {
+                                        screen.pendingSeek = -1;
+                                        seekTimeout.stop();
+                                        screen.revealControls();
+                                    }
+                                }
 
                                 VideoSurface {
                                     anchors.fill: parent
@@ -1880,18 +2090,16 @@ ApplicationWindow {
                                     timeOffset: shell.danmakuOffset
                                     visible: shell.showDanmaku && !!playback.mediaPath
                                 }
-
                                 Label {
                                     width: Math.min(parent.width - 30, 530)
                                     anchors.centerIn: parent
-                                    color: playback.error ? shell.paletteWarning : shell.paletteMuted
+                                    color: playback.error ? "#f1c18d" : "#d2cede"
                                     font.pixelSize: 14
                                     text: playback.error || (playback.mediaPath ? "" : "打开视频开始播放")
                                     visible: text.length > 0
                                     wrapMode: Text.Wrap
                                     horizontalAlignment: Text.AlignHCenter
                                 }
-
                                 DropArea {
                                     anchors.fill: parent
                                     onDropped: function (drop) {
@@ -1903,25 +2111,220 @@ ApplicationWindow {
                                     }
                                 }
 
+                                HoverHandler {
+                                    property point lastPosition: Qt.point(-1, -1)
+                                    onPointChanged: {
+                                        if (point.position.x !== lastPosition.x || point.position.y !== lastPosition.y) {
+                                            lastPosition = point.position;
+                                            screen.revealControls();
+                                        }
+                                    }
+                                    onHoveredChanged: {
+                                        if (hovered)
+                                            screen.revealControls();
+                                    }
+                                }
                                 MouseArea {
+                                    objectName: "videoClickArea"
                                     anchors.fill: parent
                                     acceptedButtons: Qt.LeftButton
-                                    onDoubleClicked: shell.toggleFullscreen()
+                                    onClicked: {
+                                        screen.revealControls();
+                                        if (playback.mediaPath)
+                                            playback.togglePause();
+                                    }
+                                }
+
+                                Rectangle {
+                                    id: playbackHud
+                                    objectName: "playbackHud"
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: 92
+                                    visible: opacity > 0
+                                    enabled: screen.controlsVisible
+                                    opacity: screen.controlsVisible ? 1 : 0
+                                    Behavior on opacity { NumberAnimation { duration: 160 } }
+                                    gradient: Gradient {
+                                        GradientStop { position: 0; color: "#00000000" }
+                                        GradientStop { position: 0.55; color: "#c0000000" }
+                                        GradientStop { position: 1; color: "#ef000000" }
+                                    }
+                                    palette.windowText: "#ffffff"
+                                    palette.buttonText: "#ffffff"
+                                    palette.text: "#f5f3ff"
+                                    palette.button: "#26242f"
+                                    palette.window: "#1c1b24"
+                                    palette.base: "#1c1b24"
+                                    palette.highlight: "#b6a4ff"
+                                    palette.highlightedText: "#211a37"
+
+                                    // Keep buttons and timeline gestures from toggling the video behind the HUD.
+                                    MouseArea { anchors.fill: parent; acceptedButtons: Qt.LeftButton }
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 13
+                                        anchors.rightMargin: 13
+                                        anchors.topMargin: 9
+                                        anchors.bottomMargin: 8
+                                        spacing: 0
+
+                                        ProgressSlider {
+                                            id: playbackRail
+                                            objectName: "playbackRail"
+                                            property bool dragging: false
+                                            Layout.fillWidth: true
+                                            from: 0
+                                            to: Math.max(1, playback.duration)
+                                            enabled: playback.duration > 0 && !!playback.mediaPath
+                                            Binding on value {
+                                                when: !playbackRail.dragging
+                                                value: screen.pendingSeek >= 0 ? screen.pendingSeek : playback.position
+                                                restoreMode: Binding.RestoreNone
+                                            }
+                                            onPressedChanged: {
+                                                if (pressed) {
+                                                    dragging = true;
+                                                    screen.revealControls();
+                                                } else if (dragging) {
+                                                    // Let Slider finish updating the value for the release coordinate.
+                                                    Qt.callLater(function () {
+                                                        if (!playbackRail.pressed && playbackRail.dragging) {
+                                                            screen.seekTo(playbackRail.value);
+                                                            playbackRail.dragging = false;
+                                                            screen.revealControls();
+                                                        }
+                                                    });
+                                                }
+                                            }
+                                            onMoved: {
+                                                if (!pressed && !dragging)
+                                                    screen.seekTo(value);
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 4
+                                            VideoControl {
+                                                objectName: "videoPlayPause"
+                                                text: playback.paused ? "▶" : "Ⅱ"
+                                                Accessible.name: playback.paused ? "播放" : "暂停"
+                                                enabled: !!playback.mediaPath
+                                                onClicked: playback.togglePause()
+                                            }
+                                            Label {
+                                                color: "#f5f3ff"
+                                                font.pixelSize: 12
+                                                text: shell.timeLabel(screen.displayPosition) + " / " + shell.timeLabel(playback.duration)
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                            VideoControl {
+                                                text: playback.speed + "×"
+                                                Accessible.name: "播放倍速"
+                                                enabled: !!playback.mediaPath
+                                                onClicked: speedOptions.open()
+                                                Menu {
+                                                    id: speedOptions
+                                                    y: -height - 6
+                                                    Instantiator {
+                                                        model: [0.5, 0.75, 1, 1.25, 1.5, 2]
+                                                        onObjectAdded: function (index, item) { speedOptions.insertItem(index, item); }
+                                                        onObjectRemoved: function (index, item) { speedOptions.removeItem(item); }
+                                                        delegate: MenuItem {
+                                                            required property real modelData
+                                                            text: modelData + "×"
+                                                            checkable: true
+                                                            checked: playback.speed === modelData
+                                                            onTriggered: playback.speed = modelData
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            VideoControl {
+                                                text: "字幕"
+                                                Accessible.name: "字幕设置"
+                                                enabled: !!playback.mediaPath
+                                                onClicked: subtitleOptions.open()
+                                                Menu {
+                                                    id: subtitleOptions
+                                                    y: -height - 6
+                                                    MenuItem { text: "加载外挂字幕"; onTriggered: subtitleDialog.open() }
+                                                    MenuItem {
+                                                        text: "关闭字幕"
+                                                        checkable: true
+                                                        checked: playback.subtitleTrack === -1
+                                                        onTriggered: playback.subtitleTrack = -1
+                                                    }
+                                                    Instantiator {
+                                                        model: playback.subtitleTracks || []
+                                                        onObjectAdded: function (index, item) { subtitleOptions.insertItem(index + 2, item); }
+                                                        onObjectRemoved: function (index, item) { subtitleOptions.removeItem(item); }
+                                                        delegate: MenuItem {
+                                                            required property var modelData
+                                                            text: modelData.title
+                                                            checkable: true
+                                                            checked: playback.subtitleTrack === modelData.id
+                                                            onTriggered: playback.subtitleTrack = modelData.id
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            VideoControl {
+                                                text: "弹幕"
+                                                enabled: !!playback.mediaPath
+                                                onClicked: danmakuOptions.open()
+                                                Menu {
+                                                    id: danmakuOptions
+                                                    y: -height - 6
+                                                    MenuItem { text: "导入弹幕"; onTriggered: danmakuDialog.open() }
+                                                    MenuItem {
+                                                        text: "显示弹幕"
+                                                        checkable: true
+                                                        checked: shell.showDanmaku
+                                                        onTriggered: shell.showDanmaku = checked
+                                                    }
+                                                    MenuSeparator {}
+                                                    MenuItem {
+                                                        text: "提前 0.5 秒"
+                                                        enabled: playback.hasDanmaku && shell.danmakuOffset > -60
+                                                        onTriggered: shell.danmakuOffset -= 0.5
+                                                    }
+                                                    MenuItem {
+                                                        text: "延后 0.5 秒"
+                                                        enabled: playback.hasDanmaku && shell.danmakuOffset < 60
+                                                        onTriggered: shell.danmakuOffset += 0.5
+                                                    }
+                                                    MenuItem {
+                                                        text: "重置偏移（" + shell.danmakuOffset.toFixed(1) + " 秒）"
+                                                        enabled: playback.hasDanmaku && shell.danmakuOffset !== 0
+                                                        onTriggered: shell.danmakuOffset = 0
+                                                    }
+                                                }
+                                            }
+                                            VideoControl {
+                                                text: shell.isFullscreen ? "退出全屏" : "全屏"
+                                                onClicked: shell.toggleFullscreen()
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
                             Rectangle {
                                 Layout.fillHeight: true
-                                Layout.preferredWidth: 218
-                                visible: !shell.isFullscreen && playing.width >= 790 && shell.previousRoute === "detail" && app.episodes.length > 0
+                                Layout.preferredWidth: Math.min(278, Math.max(183, playing.width * 0.26))
+                                visible: !shell.isFullscreen && playing.hasEpisodeContext && app.episodes.length > 0
                                 color: shell.paletteSidebar
                                 border.color: shell.paletteStroke
                                 radius: 8
 
                                 ColumnLayout {
                                     anchors.fill: parent
-                                    anchors.margins: 12
-                                    spacing: 10
+                                    anchors.margins: 10
+                                    spacing: 7
 
                                     Label {
                                         Layout.fillWidth: true
@@ -1934,167 +2337,101 @@ ApplicationWindow {
                                     }
                                     ListView {
                                         id: playlist
+                                        objectName: "playerPlaylist"
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         clip: true
                                         spacing: 3
-                                        model: app.episodes
-                                        ScrollBar.vertical: ScrollBar {
-                                            policy: ScrollBar.AsNeeded
+                                        model: playing.hasEpisodeContext ? app.episodes : []
+                                        currentIndex: playing.hasEpisodeContext ? app.episodes.findIndex(function (entry) {
+                                            return Number(entry.number) === Number(playing.currentEntry.episode);
+                                        }) : -1
+                                        onCurrentIndexChanged: {
+                                            Qt.callLater(function () {
+                                                if (playlist.currentIndex >= 0)
+                                                    playlist.positionViewAtIndex(playlist.currentIndex, ListView.Contain);
+                                            });
                                         }
-                                        delegate: Action {
+                                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                        delegate: RowLayout {
                                             id: playlistEntry
                                             required property var modelData
-                                            width: playlist.width
-                                            text: "第 " + modelData.number + " 集  ·  " + shell.stateLabel(modelData.state)
-                                            Accessible.name: text
-                                            quiet: true
-                                            enabled: !!modelData.path
-                                            primary: !!modelData.path && playback.mediaPath === modelData.path
-                                            onClicked: shell.openVideo(modelData.path)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 82
-                            color: shell.paletteSidebar
-                            radius: shell.isFullscreen ? 0 : 8
-                            border.color: shell.paletteStroke
-
-                            ColumnLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 12
-                                anchors.rightMargin: 12
-                                anchors.topMargin: 4
-                                anchors.bottomMargin: 7
-                                spacing: 0
-
-                                ProgressSlider {
-                                    id: playbackRail
-                                    Layout.fillWidth: true
-                                    from: 0
-                                    to: Math.max(1, playback.duration)
-                                    value: playback.position
-                                    enabled: playback.duration > 0
-                                    onMoved: {
-                                        if (!pressed)
-                                            playback.seek(value);
-                                    }
-                                    onPressedChanged: {
-                                        if (!pressed && enabled)
-                                            playback.seek(value);
-                                    }
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-                                    Action {
-                                        text: playback.paused ? "播放" : "暂停"
-                                        primary: true
-                                        enabled: !!playback.mediaPath
-                                        onClicked: playback.togglePause()
-                                    }
-                                    Caption {
-                                        text: shell.timeLabel(playback.position) + " / " + shell.timeLabel(playback.duration)
-                                    }
-                                    Item {
-                                        Layout.fillWidth: true
-                                    }
-                                    ComboBox {
-                                        id: speedMenu
-                                        Layout.preferredWidth: 75
-                                        model: [0.5, 0.75, 1, 1.25, 1.5, 2]
-                                        currentIndex: Math.max(0, model.indexOf(playback.speed))
-                                        textRole: ""
-                                        displayText: model[currentIndex] + "×"
-                                        Accessible.name: "播放倍速"
-                                        enabled: !!playback.mediaPath
-                                        delegate: ItemDelegate {
-                                            required property var modelData
-                                            required property int index
-                                            width: speedMenu.width
-                                            text: modelData + "×"
-                                            highlighted: speedMenu.highlightedIndex === index
-                                        }
-                                        onActivated: playback.speed = model[index]
-                                    }
-                                    ComboBox {
-                                        id: trackMenu
-                                        readonly property var tracks: {
-                                            const rows = playback.subtitleTracks || [];
-                                            const options = [
-                                                {
-                                                    id: -1,
-                                                    title: "关闭字幕"
+                                            readonly property bool current: playing.currentEntry
+                                                && Number(modelData.number) === Number(playing.currentEntry.episode)
+                                            readonly property bool inViewport: y + height > playlist.contentY
+                                                && y < playlist.contentY + playlist.height
+                                            readonly property string actionText: shell.episodeActionLabel(modelData.action)
+                                            width: playlist.width - 10
+                                            height: 37
+                                            spacing: 2
+                                            Action {
+                                                id: episodePlay
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                leftPadding: 7
+                                                rightPadding: 7
+                                                primary: playlistEntry.current
+                                                quiet: !playlistEntry.current
+                                                enabled: !!playlistEntry.modelData.path
+                                                opacity: 1
+                                                Accessible.name: shell.episodeNumber(playlistEntry.modelData.number)
+                                                    + (playlistEntry.modelData.title ? " " + playlistEntry.modelData.title : "")
+                                                contentItem: RowLayout {
+                                                    spacing: 5
+                                                    Text {
+                                                        text: shell.episodeNumber(playlistEntry.modelData.number)
+                                                        font.pixelSize: 13
+                                                        color: episodePlay.primary ? shell.paletteOnAccent : shell.paletteText
+                                                    }
+                                                    Item {
+                                                        id: titleClip
+                                                        Layout.fillWidth: true
+                                                        Layout.fillHeight: true
+                                                        clip: true
+                                                        Text {
+                                                            id: episodeTitle
+                                                            objectName: "episodeTitle-" + playlistEntry.modelData.number
+                                                            readonly property real overflow: Math.max(0, implicitWidth - titleClip.width)
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            text: playlistEntry.modelData.title || ""
+                                                            textFormat: Text.PlainText
+                                                            font.pixelSize: 12
+                                                            color: episodePlay.primary ? shell.paletteOnAccent : shell.paletteText
+                                                            SequentialAnimation on x {
+                                                                running: playlist.visible && playlistEntry.inViewport && episodeTitle.overflow > 1
+                                                                loops: Animation.Infinite
+                                                                PauseAnimation { duration: 950 }
+                                                                NumberAnimation {
+                                                                    from: 0
+                                                                    to: -episodeTitle.overflow
+                                                                    duration: Math.max(750, episodeTitle.overflow * 22)
+                                                                    easing.type: Easing.Linear
+                                                                }
+                                                                PauseAnimation { duration: 950 }
+                                                                PropertyAction { value: 0 }
+                                                                onStopped: episodeTitle.x = 0
+                                                            }
+                                                        }
+                                                    }
                                                 }
-                                            ];
-                                            for (let i = 0; i < rows.length; ++i)
-                                                options.push(rows[i]);
-                                            return options;
-                                        }
-                                        Layout.preferredWidth: 110
-                                        visible: tracks.length > 1
-                                        model: tracks
-                                        textRole: "title"
-                                        valueRole: "id"
-                                        currentIndex: Math.max(0, tracks.findIndex(function (track) {
-                                            return track.id === playback.subtitleTrack;
-                                        }))
-                                        Accessible.name: "字幕轨道"
-                                        onActivated: playback.subtitleTrack = currentValue
-                                    }
-                                    Action {
-                                        text: "外挂字幕"
-                                        quiet: true
-                                        enabled: !!playback.mediaPath
-                                        onClicked: subtitleDialog.open()
-                                    }
-                                    Action {
-                                        id: danmakuButton
-                                        text: "弹幕 ▾"
-                                        quiet: true
-                                        enabled: !!playback.mediaPath
-                                        onClicked: danmakuOptions.open()
-                                        Menu {
-                                            id: danmakuOptions
-                                            y: -height - 6
-                                            MenuItem {
-                                                text: "导入弹幕"
-                                                onTriggered: danmakuDialog.open()
+                                                onClicked: shell.openVideo(playlistEntry.modelData.path)
                                             }
-                                            MenuItem {
-                                                text: "显示弹幕"
-                                                checkable: true
-                                                checked: shell.showDanmaku
-                                                onTriggered: shell.showDanmaku = checked
-                                            }
-                                            MenuSeparator {}
-                                            MenuItem {
-                                                text: "提前 0.5 秒"
-                                                enabled: playback.hasDanmaku && shell.danmakuOffset > -60
-                                                onTriggered: shell.danmakuOffset -= 0.5
-                                            }
-                                            MenuItem {
-                                                text: "延后 0.5 秒"
-                                                enabled: playback.hasDanmaku && shell.danmakuOffset < 60
-                                                onTriggered: shell.danmakuOffset += 0.5
-                                            }
-                                            MenuItem {
-                                                text: "重置偏移（" + shell.danmakuOffset.toFixed(1) + " 秒）"
-                                                enabled: playback.hasDanmaku && shell.danmakuOffset !== 0
-                                                onTriggered: shell.danmakuOffset = 0
+                                            Action {
+                                                objectName: "playlistAction-" + playlistEntry.modelData.number
+                                                visible: !playlistEntry.modelData.path && playlistEntry.actionText.length > 0
+                                                text: playlistEntry.actionText
+                                                leftPadding: 6
+                                                rightPadding: 6
+                                                quiet: true
+                                                enabled: !["checking", "pending"].includes(playlistEntry.modelData.action)
+                                                onClicked: {
+                                                    if (playlistEntry.modelData.action === "reserved")
+                                                        app.cancelReservation(playlistEntry.modelData.number);
+                                                    else
+                                                        app.requestEpisode(playlistEntry.modelData.number);
+                                                }
                                             }
                                         }
-                                    }
-                                    Action {
-                                        text: shell.isFullscreen ? "退出全屏" : "全屏"
-                                        quiet: true
-                                        onClicked: shell.toggleFullscreen()
                                     }
                                 }
                             }

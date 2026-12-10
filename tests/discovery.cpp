@@ -50,15 +50,22 @@ int main(int argc, char **argv) {
                 ids(arrangeDiscovery(search, "grid", "title", {}, &error, date)).indexOf(1),
             "Title sort should compare numeric parts naturally");
 
-    const QVariantMap filters{{"tv", 1}, {"movie", 1}, {"japanese", 1}, {"chinese", 2}};
+    const QVariantMap filters{{"tv", 1}, {"movie", 1}, {"japanese", 1}, {"chinese", 1}};
     require(usesDiscoveryMetadata(filters) && !usesDiscoveryMetadata({{"patternMode", 1}, {"pattern", ".*"}}),
             "Only format and origin selectors require description metadata");
-    require(ids(arrangeDiscovery(search, "grid", "source", filters, &error, date)) == QList<int>{1},
-            "Inclusions are OR within a dimension, AND between dimensions; exclusions win");
-    require(ids(arrangeDiscovery(search, "grid", "source", {{"japanese", 1}, {"chinese", 2}}, &error, date)) == QList<int>{1},
-            "A co-production matching an exclusion must be removed");
-    require(ids(arrangeDiscovery(search, "grid", "source", {{"chinese", 2}}, &error, date)) == QList<int>{1, 4},
-            "Unknown origin is permitted with exclusion only");
+    require(ids(arrangeDiscovery(search, "grid", "source", filters, &error, date)) == QList<int>{1, 2},
+            "Checked choices are OR within a dimension and AND across dimensions");
+    require(ids(arrangeDiscovery(search, "grid", "source", {{"japanese", 1}}, &error, date)) == QList<int>{1, 3},
+            "A single region includes compatible co-productions and excludes unknown origins");
+    const auto upgraded = normalizedDiscoveryFilters({{"english", 1}, {"japanese", 1}, {"chinese", 2},
+                                                      {"patternMode", 4}, {"pattern", "[a-z]"}});
+    require(upgraded.value("japanese").toInt() == 1 && upgraded.value("chinese").toInt() == 0 &&
+                upgraded.value("patternMode").toInt() == 4 && upgraded.value("pattern").toString() == "[a-z]",
+            "Keep checked choices and the title filter when migrating old exclusion values");
+    require(ids(arrangeDiscovery(search, "grid", "source", {{"chinese", 2}}, &error, date)) == QList<int>{1, 2, 3, 4},
+            "A removed legacy exclusion behaves like no selected region");
+    require(ids(arrangeDiscovery(search, "grid", "source", {{"patternMode", 1}, {"pattern", QStringLiteral("日本風")}}, &error, date)) == QList<int>{4},
+            "Original Japanese title is searchable");
     require(ids(arrangeDiscovery(search, "grid", "source", {{"patternMode", 1}, {"pattern", "["}}, &error, date)) ==
                 QList<int>{4} && error.isEmpty(), "Literal match should allow regex metacharacters as text");
     require(ids(arrangeDiscovery(search, "grid", "source", {{"patternMode", 3}, {"pattern", "^demo 2$"}}, &error, date)) ==
@@ -102,6 +109,15 @@ int main(int argc, char **argv) {
         require(featured.at(0).toMap().value("popularity").toLongLong() == 1245, "Read website collection count");
         require(featured.at(0).toMap().value("image").toString().startsWith("https://lain.bgm.tv/"), "Normalize safe cover");
         require(featured.at(1).toMap().value("image").toString().isEmpty(), "Ignore unknown hosts");
+        const auto enriched = localizeFeaturedCard(featured.at(0).toMap(), discoveryMetadata(
+            QJsonObject{{"name", QStringLiteral("作品名")}, {"name_cn", QStringLiteral("译名")},
+                        {"rating", QJsonObject{{"score", 7.8}}}}));
+        require(enriched.value("id").toInt() == 22 && enriched.value("title").toString() == QStringLiteral("译名") &&
+                    enriched.value("originalTitle").toString() == QStringLiteral("作品名") &&
+                    enriched.value("score").toDouble() == 7.8 && enriched.value("popularity").toLongLong() == 1245,
+                "Enrich the official card with its localized title and rating, preserving its identity and rank inputs");
+        require(localizeFeaturedCard(featured.at(1).toMap(), {}) == featured.at(1).toMap(),
+                "No translated name or rating keeps the website fallback");
     }
     require(parseFeaturedAnime("<ul class='featuredItems'><h2>其他</h2></ul>").isEmpty(),
             "Absent featured panel should not be replaced with unrelated items");

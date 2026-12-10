@@ -21,13 +21,15 @@ public:
     QVariantList pending() const;
     QVariantList pendingFor(int subject) const;
     QVariantMap taskFor(int subject, int episode) const;
+    QVariantMap taskByHash(const QString &hash) const;
     QVariantList media() const;
     QVariantList mediaFor(int subject) const;
     QVariantMap mediaOne(int subject, int episode) const;
     QVariantMap mediaByPath(const QString &path) const;
     bool hasEpisode(int subject, int episode) const;
     bool hasHash(const QString &hash) const;
-    bool putTask(int subject, int episode, const QString &title, const QString &hash, bool replaceReady = false);
+    bool putTask(int subject, int episode, const QString &title, const QString &hash, bool replaceReady = false,
+                 const QString &destination = {}, const QString &seedFolder = {});
     bool setTaskState(const QString &hash, const QString &state, const QString &detail = {});
     bool imported(const QString &hash, const QString &path);
     bool addExternal(const QString &path);
@@ -37,12 +39,23 @@ public:
     int cleanup(const QString &root, int days, const QString &activeFile);
     QVariantMap options() const;
     bool setOptions(bool enabled, int days);
+    QVariantMap storageOptions() const;
+    bool setMediaDirectory(const QString &path);
+    bool setCacheOptions(bool enabled, int days);
+    bool setKeepTorrents(bool keep);
+    QString seriesFolder(int subject, const QString &suggested);
+    QString persistentPath(const QString &path) const { return encodePath(path); }
+    qint64 cacheBytes() const;
+    void cleanCache(int days);
     QByteArray cached(const QString &key) const;
     void cache(const QString &key, const QByteArray &data);
 private:
     QSqlQuery query(const QString &statement, const QVariantList &values = {}) const;
     QVariantList records(const QString &statement, const QVariantList &values = {}) const;
     bool execute(const QString &statement, const QVariantList &values = {}) const;
+    QString encodePath(const QString &path) const;
+    QString decodePath(const QString &path) const;
+    QString dataDirectory_;
     QString connection_;
     QSqlDatabase db_;
     QString error_;

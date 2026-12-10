@@ -106,6 +106,19 @@ public:
         }
     }
 
+    void prune(int days) {
+        if (directory_.isEmpty()) return;
+        workers_.waitForDone();
+        ++diskRevision_;
+        const auto cutoff = QDateTime::currentDateTimeUtc().addDays(-days);
+        const auto entries = QDir(directory_).entryInfoList({QStringLiteral("*.jpg")}, QDir::Files | QDir::NoSymLinks);
+        for (const auto &entry : entries) {
+            if (days == 0 || entry.lastModified() <= cutoff) QFile::remove(entry.absoluteFilePath());
+        }
+        if (days == 0) decoded_.clear();
+        trimDisk();
+    }
+
     void request(const QString &itemId, const std::shared_ptr<Ticket> &ticket) {
         if (ticket->cancelled) return;
         const bool low = itemId.startsWith(QStringLiteral("near/"));
@@ -144,7 +157,7 @@ public:
             return;
         }
 
-        workers_.start([this, key, path] {
+        workers_.start([this, key, path, revision = diskRevision_] {
             QFile entry(path);
             QImage image;
             const QFileInfo file(path);
@@ -156,8 +169,8 @@ public:
             }
             entry.close();
             const bool removed = image.isNull() && !file.isSymLink() && entry.remove();
-            QMetaObject::invokeMethod(this, [this, key, image, removed, oldSize] {
-                if (removed) {
+            QMetaObject::invokeMethod(this, [this, key, image, removed, oldSize, revision] {
+                if (removed && revision == diskRevision_) {
                     diskBytes_ = qMax<qint64>(0, diskBytes_ - oldSize);
                     diskFiles_ = qMax(0, diskFiles_ - 1);
                 }
@@ -293,7 +306,7 @@ private:
 
     void decode(const QString &key, QByteArray bytes) {
         const auto path = diskFile(key);
-        workers_.start([this, key, path, bytes = std::move(bytes)]() mutable {
+        workers_.start([this, key, path, bytes = std::move(bytes), revision = diskRevision_]() mutable {
             QBuffer input(&bytes);
             input.open(QIODevice::ReadOnly);
             const auto image = readThumbnail(input);
@@ -305,8 +318,8 @@ private:
                 if (saved.open(QIODevice::WriteOnly) && image.save(&saved, "JPEG", 86) && saved.commit())
                     newSize = QFileInfo(path).size();
             }
-            QMetaObject::invokeMethod(this, [this, key, image, newSize, oldSize] {
-                if (newSize > 0) {
+            QMetaObject::invokeMethod(this, [this, key, image, newSize, oldSize, revision] {
+                if (newSize > 0 && revision == diskRevision_) {
                     diskBytes_ += newSize - oldSize;
                     if (!oldSize) ++diskFiles_;
                     if (diskBytes_ > maximumCacheBytes || diskFiles_ > maximumCacheFiles) trimDisk();
@@ -343,6 +356,7 @@ private:
     QHash<QString, qint64> blockedUntil_;
     QQueue<QString> high_;
     QQueue<QString> low_;
+    quint64 diskRevision_ = 0;
     qint64 diskBytes_ = 0;
     int diskFiles_ = 0;
     int active_ = 0;
@@ -399,6 +413,8 @@ CoverCache::CoverCache(const QString &directory, QNetworkAccessManager *network)
     : store_(std::make_unique<CoverStore>(directory, network)) {}
 
 CoverCache::~CoverCache() = default;
+
+void CoverCache::prune(int days) { store_->prune(days); }
 
 QQuickImageResponse *CoverCache::requestImageResponse(const QString &id, const QSize &) {
     static std::atomic<quint64> nextId{1};
