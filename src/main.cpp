@@ -115,8 +115,12 @@ int main(int argc, char *argv[]) {
         } else {
             const QFileInfo sample(video);
             if (!sample.isFile()) return startupError(QStringLiteral("未找到测试视频"));
+            window->setProperty("route", QStringLiteral("player"));
             QObject::connect(&playback, &Player::positionChanged, &application, [&] {
-                if (playback.ready() && playback.position() >= 0.2) application.exit(0);
+                if (playback.ready() && playback.position() >= 0.2) {
+                    playback.stop();
+                    application.exit(0);
+                }
             });
             QObject::connect(&playback, &Player::errorChanged, &application, [&] {
                 if (!playback.error().isEmpty()) application.exit(startupError(playback.error()));
