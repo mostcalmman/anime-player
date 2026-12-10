@@ -2,7 +2,7 @@
 
 本地动画播放器和自动追番工具。Windows 首版使用 Qt Quick、内嵌 libmpv 及 libtorrent。番剧来自 Bangumi，订阅使用 AniBT 的公开作品 RSS。
 
-Windows x64 便携应用。解压发行包后运行 `AnimePlayer.exe`。番剧发现页、代理与缓存说明见 [发现页与网络](docs/发现页与网络.md)。
+Windows x64 便携应用。解压后打开 `Anime Player` 子目录并运行 `AnimePlayer.exe`，外层目录可以改名。番剧发现页、代理与缓存说明见 [发现页与网络](docs/发现页与网络.md)。
 
 ## Windows
 
@@ -24,7 +24,7 @@ pwsh -NoProfile -File scripts/Package-Windows.ps1 -SdkVersion 10.0.26100.0
 - 实际下载由应用内部 BT 会话完成。每个任务完成时停止分享，空闲后释放会话。下载期间可能发生 BT 分片上传。
 - 从片库、详情分集或文件选择器打开视频。播放器可加载 ASS/SRT/WebVTT 字幕与本地 XML 弹幕，支持进度、倍速及全屏。
 - 「设置」可选择明亮、黑暗或跟随系统，也可启用看完后清理。清理默认保留七天，依赖系统回收站，作用域为应用管理的下载文件。
-- Windows 关闭主窗口后可留在托盘，通过托盘菜单退出。SQLite 和下载目录默认位于应用数据目录，可在启动前通过 `ANIMEPLAYER_DATA_DIR` 指定另一处可写目录。
+- Windows 关闭主窗口后可留在托盘，通过托盘菜单退出。便携包把片库、设置、缓存和默认下载目录放在外层目录的 `Local Data`。设置页可更改新下载的存放位置、查看和清理缓存，以及选择是否保留已完成的种子。可在启动前通过 `ANIMEPLAYER_DATA_DIR` 覆盖数据目录。
 
 ## 组件
 

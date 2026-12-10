@@ -60,8 +60,8 @@ pwsh -NoProfile -File scripts/Build-Windows.ps1 -LibtorrentRoot .deps/standalone
 ```powershell
 pwsh -NoProfile -File scripts/Build-Windows.ps1
 pwsh -NoProfile -File scripts/Package-Windows.ps1
-Expand-Archive -LiteralPath dist/AnimePlayer-0.3.0-windows-x64.zip -DestinationPath build/package-smoke
-pwsh -NoProfile -File scripts/Test-WindowsPackage.ps1 -PackageDirectory build/package-smoke/AnimePlayer-0.3.0-windows-x64
+Expand-Archive -LiteralPath dist/release/AnimePlayer-0.4.0-windows-x64.zip -DestinationPath build/package-smoke
+pwsh -NoProfile -File scripts/Test-WindowsPackage.ps1 -PackageDirectory build/package-smoke/AnimePlayer-0.4.0-windows-x64
 ```
 
 本机的 MSVC 使用简体中文诊断信息。若 Ninja 在变更头文件后未重新编译引用它的目标，构建时加 `-Clean`，发布构建使用全量编译。
@@ -73,6 +73,24 @@ pwsh -NoProfile -File scripts/Test-WindowsPackage.ps1 -PackageDirectory build/pa
 打包后的冒烟测试打开窗口并检查首帧，从进程环境移除开发机的 Qt 和依赖搜索路径。传入 `-MediaFile 'E:\Media\sample.mp4'` 可验证本地视频播放。传入 `-Catalog` 可验证发布包读取实时 Bangumi 放送表。建议在一台未安装开发工具的 Windows 机器上重复 ZIP 解压与启动验证。
 
 每个 ZIP 附有 SHA-256。公共仓库包含源代码及构建脚本。本地便携包的第三方再分发条件见[第三方依赖与分发](第三方依赖与分发.md)。
+
+## 便携版发放与更新
+
+`dist/release` 存放历次发行的压缩包和校验文件。`dist/current` 只展开当前版本，目录结构如下。
+
+```text
+current/
+├── Local Data/
+│   ├── media/
+│   ├── cache/
+│   └── library.sqlite
+└── Anime Player/
+    ├── AnimePlayer.exe
+    ├── portable-root
+    └── 运行库和文档
+```
+
+`Local Data` 中的项目会在运行后生成。更新前从托盘退出应用，校验新包，在独立目录先做冒烟测试，再替换 `dist/current/Anime Player` 整个程序目录。保留 `dist/current/Local Data`，并核对新程序已能打开旧数据。清理 `dist/release` 以外的旧版散落压缩包、校验文件和不用的解压目录。片库数据随外层目录移动，用户在设置中指定的外部片库需要继续可访问。
 
 ## 本地存储与排查
 

@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 
 $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 if (!$BuildDirectory) { $BuildDirectory = Join-Path $project 'build/windows-x64-release' }
-if (!$OutputDirectory) { $OutputDirectory = Join-Path $project 'dist' }
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $project 'dist/release' }
 $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $cache = Read-CMakeCache (Join-Path $build 'CMakeCache.txt')
 if ($cache['CMAKE_BUILD_TYPE'] -notin @('Release', 'RelWithDebInfo')) {
@@ -51,7 +51,10 @@ $oldPath = $env:Path
 $stagingRoot = $null
 try {
     $stagingRoot = (New-Item -ItemType Directory -Path (Join-Path $build "package-$([guid]::NewGuid().ToString('N'))")).FullName
-    $stage = (New-Item -ItemType Directory -Path (Join-Path $stagingRoot $name)).FullName
+    $portable = (New-Item -ItemType Directory -Path (Join-Path $stagingRoot $name)).FullName
+    $stage = (New-Item -ItemType Directory -Path (Join-Path $portable 'Anime Player')).FullName
+    New-Item -ItemType Directory -Path (Join-Path $portable 'Local Data') | Out-Null
+    New-Item -ItemType File -Path (Join-Path $stage 'portable-root') | Out-Null
     $stagedArchive = Join-Path $stagingRoot $archiveName
     $env:Path = (Join-Path $qt 'bin') + ';' + ($runtimeDirectories -join ';') + ';' + $oldPath
     Invoke-NativeTool $cmake @('--install', $build, '--prefix', $stage, '--config', $cache['CMAKE_BUILD_TYPE'])
@@ -146,7 +149,7 @@ try {
         Invoke-NativeTool $tar @('--format', '7zip', '--options', '7zip:compression=lzma2,7zip:compression-level=7',
             '-c', '-f', $stagedArchive, '-C', $stagingRoot, $name)
     } else {
-        [IO.Compression.ZipFile]::CreateFromDirectory($stage, $stagedArchive,
+        [IO.Compression.ZipFile]::CreateFromDirectory($portable, $stagedArchive,
             [IO.Compression.CompressionLevel]::SmallestSize, $true)
     }
     $hash = (Get-FileHash -LiteralPath $stagedArchive -Algorithm SHA256).Hash.ToLowerInvariant()

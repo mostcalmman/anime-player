@@ -13,6 +13,11 @@ if (($Catalog -and $MediaFile) -or ($Discovery -and ($Catalog -or $MediaFile))) 
 }
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $exe = Join-Path $package 'AnimePlayer.exe'
+if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
+    $nested = Join-Path $package 'Anime Player'
+    $exe = Join-Path $nested 'AnimePlayer.exe'
+    if (Test-Path -LiteralPath $exe -PathType Leaf) { $package = $nested }
+}
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "AnimePlayer.exe was not found at $package." }
 
 $info = [Diagnostics.ProcessStartInfo]::new()
