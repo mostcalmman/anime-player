@@ -66,6 +66,8 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
     engine.rootContext()->setContextProperty(QStringLiteral("playback"), &playback);
     engine.rootContext()->setContextProperty(QStringLiteral("smokeMode"), testing);
+    engine.rootContext()->setContextProperty(QStringLiteral("appearanceSettingsUrl"),
+        QUrl::fromLocalFile(QDir(directory).filePath(QStringLiteral("appearance.ini"))));
     engine.loadFromModule(QStringLiteral("Anime.Player"), QStringLiteral("Main"));
     if (engine.rootObjects().isEmpty()) return startupError(QStringLiteral("无法加载主界面"));
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());

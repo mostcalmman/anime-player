@@ -36,18 +36,20 @@ if ($version -notmatch '^\d+(\.\d+)+$') { throw 'Could not identify the project 
 
 $destination = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
 $name = "AnimePlayer-$version-windows-x64"
-$stage = Join-Path $destination $name
 $archive = Join-Path $destination "$name.zip"
-if ((Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $archive)) {
+if ((Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath "$archive.sha256")) {
     throw "The package destination already exists. Pass a new OutputDirectory or move the previous package."
 }
-$stage = (New-Item -ItemType Directory -Path $stage).FullName
 $visualStudio = Find-VisualStudio $VsPath
 $cmake = Find-NativeBuildTool $visualStudio 'cmake.exe' 'CMake/bin/cmake.exe'
 
 $previous = Enter-NativeToolchain $visualStudio $build $SdkVersion
 $oldPath = $env:Path
+$stagingRoot = $null
 try {
+    $stagingRoot = (New-Item -ItemType Directory -Path (Join-Path $build "package-$([guid]::NewGuid().ToString('N'))")).FullName
+    $stage = (New-Item -ItemType Directory -Path (Join-Path $stagingRoot $name)).FullName
+    $stagedArchive = Join-Path $stagingRoot "$name.zip"
     $env:Path = (Join-Path $qt 'bin') + ';' + ($runtimeDirectories -join ';') + ';' + $oldPath
     Invoke-NativeTool $cmake @('--install', $build, '--prefix', $stage, '--config', $cache['CMAKE_BUILD_TYPE'])
     $imports = [Collections.Generic.Queue[string]]::new()
@@ -121,11 +123,20 @@ try {
     $documentation = New-Item -ItemType Directory -Path (Join-Path $stage 'docs')
     Get-ChildItem -LiteralPath (Join-Path $project 'docs') -Filter '*.md' -File |
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $documentation.FullName }
-    Compress-Archive -LiteralPath $stage -DestinationPath $archive -CompressionLevel Optimal
-    $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$hash  $name.zip" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+    Compress-Archive -LiteralPath $stage -DestinationPath $stagedArchive -CompressionLevel Optimal
+    $hash = (Get-FileHash -LiteralPath $stagedArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $name.zip" | Set-Content -LiteralPath "$stagedArchive.sha256" -Encoding ascii
+    [IO.File]::Move($stagedArchive, $archive)
+    [IO.File]::Move("$stagedArchive.sha256", "$archive.sha256")
     Write-Output $archive
 } finally {
     $env:Path = $oldPath
     Exit-NativeToolchain $previous
+    if ($stagingRoot -and (Test-Path -LiteralPath $stagingRoot -PathType Container)) {
+        $resolved = Get-Item -LiteralPath $stagingRoot
+        if ($resolved.Parent.FullName -ne $build -or $resolved.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected package staging path: $stagingRoot"
+        }
+        Remove-Item -LiteralPath $resolved.FullName -Recurse -Force
+    }
 }
