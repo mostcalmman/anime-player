@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDate>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QVariantList>
@@ -12,14 +13,21 @@ public:
     QString error() const { return error_; }
     bool setFollowing(const QVariantMap &card, bool enabled);
     QVariantList following() const;
+    bool isFollowing(int subject) const;
+    QVariantList reservations(int subject = 0) const;
+    bool hasReservation(int subject, int episode) const;
+    bool reserveEpisode(int subject, int episode, const QString &title, const QDate &airDate);
+    bool cancelReservation(int subject, int episode);
     QVariantList pending() const;
+    QVariantList pendingFor(int subject) const;
+    QVariantMap taskFor(int subject, int episode) const;
     QVariantList media() const;
     QVariantList mediaFor(int subject) const;
     QVariantMap mediaOne(int subject, int episode) const;
     QVariantMap mediaByPath(const QString &path) const;
     bool hasEpisode(int subject, int episode) const;
     bool hasHash(const QString &hash) const;
-    bool putTask(int subject, int episode, const QString &title, const QString &hash);
+    bool putTask(int subject, int episode, const QString &title, const QString &hash, bool replaceReady = false);
     bool setTaskState(const QString &hash, const QString &state, const QString &detail = {});
     bool imported(const QString &hash, const QString &path);
     bool addExternal(const QString &path);
@@ -27,7 +35,6 @@ public:
     bool setWatched(const QString &path, bool watched);
     bool setKeep(const QString &path, bool keep);
     int cleanup(const QString &root, int days, const QString &activeFile);
-    bool redownload(int subject, int episode);
     QVariantMap options() const;
     bool setOptions(bool enabled, int days);
     QByteArray cached(const QString &key) const;

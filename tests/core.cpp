@@ -29,12 +29,17 @@ bool feedTests() {
         row(42, 8, "8-10", "CHS") + row(42, 9, "9", "CHS", "NONE") +
         row(23, 7, "7", "CHS") + row(42, 10, "10", "ENG") + "</channel></rss>";
     QString error;
-    const auto releases = readFeed(xml, 42, &error);
+    int count = 0;
+    const auto releases = readFeed(xml, 42, &error, &count);
     const auto best = bestRelease(releases, 7);
-    bool success = assertThat(error.isEmpty() && releases.size() == 2, "Only valid same-subject Chinese single episodes should pass");
+    bool success = assertThat(error.isEmpty() && releases.size() == 2 && count == 6,
+                              "Count all source entries while keeping compatible releases");
     success &= assertThat(best && best->language == 2 && best->height == 720, "Simplified subtitles precede resolution");
     success &= assertThat(!bestRelease(releases, 8), "Reject batches");
     success &= assertThat(readFeed("<!DOCTYPE rss><rss></rss>", 42, &error).isEmpty() && !error.isEmpty(), "Reject RSS DTD");
+    error.clear();
+    success &= assertThat(readFeed("<html><body>Temporary outage</body></html>", 42, &error).isEmpty() && !error.isEmpty(),
+                          "A non-RSS response must not be treated as missing episodes");
     return success;
 }
 bool writeVideo(const QString &path) {
@@ -59,13 +64,34 @@ bool libraryTests() {
         success &= assertThat(db.setWatched(file, true) && db.setWatched(external, true), "Mark both test files watched");
         success &= assertThat(db.cleanup(tmp.path(), 1, file) == 0 && QFile::exists(file) && QFile::exists(external),
                               "Preserve recent, playing, retained and foreign files");
-        success &= assertThat(!db.redownload(42, 7), "Do not redownload an existing file");
+        success &= assertThat(!db.putTask(42, 7, QStringLiteral("Example"), QStringLiteral("h2"), true) &&
+                              db.taskFor(42, 7).value("hash").toString() == QStringLiteral("h1"),
+                              "Do not replace a playable episode");
+        const auto date = QDate(2026, 12, 10);
+        success &= assertThat(db.reserveEpisode(43, 8, QStringLiteral("Not followed"), date) &&
+                              db.reserveEpisode(43, 8, QStringLiteral("Not followed"), date) &&
+                              db.reservations(43).size() == 1 && !db.isFollowing(43), "Reservations are independent and idempotent");
+        success &= assertThat(db.reserveEpisode(43, 9, QStringLiteral("Not followed"), date) && db.cancelReservation(43, 9) &&
+                              !db.hasReservation(43, 9), "Cancel a reservation without a task");
+        success &= assertThat(!db.putTask(43, 8, QStringLiteral("Not followed"), QStringLiteral("h1")) &&
+                              db.hasReservation(43, 8), "A conflicting task cannot consume a reservation");
         if (!success) return false;
     }
     Library reopened(dbPath);
     bool success = assertThat(reopened.following().size() == 1 && reopened.hasHash(QStringLiteral("h1")), "Reopen saved state");
     success &= assertThat(reopened.mediaByPath(file).value("position").toDouble() == 123.5, "Persist resume position");
     success &= assertThat(!reopened.options().value("enabled").toBool(), "Cleanup disabled by default");
+    success &= assertThat(reopened.hasReservation(43, 8) && reopened.reservations().size() == 1,
+                          "Unfollowed reservation survives restart and is included in polling");
+    success &= assertThat(reopened.putTask(43, 8, QStringLiteral("Not followed"), QStringLiteral("h2")) &&
+                          !reopened.hasReservation(43, 8), "Queueing a reserved episode consumes the reservation");
+    success &= assertThat(QFile::remove(file), "Simulate the prior download being removed");
+    success &= assertThat(!reopened.putTask(42, 7, QStringLiteral("Example"), QStringLiteral("h2"), true) &&
+                          reopened.taskFor(42, 7).value("hash").toString() == QStringLiteral("h1"),
+                          "A failed replacement keeps the original ready task");
+    success &= assertThat(reopened.putTask(42, 7, QStringLiteral("Example"), QStringLiteral("h1"), true) &&
+                          reopened.taskFor(42, 7).value("state").toString() == QStringLiteral("queued"),
+                          "A cleaned episode can be downloaded again, even from the same torrent");
     return success;
 }
 }

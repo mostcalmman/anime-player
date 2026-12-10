@@ -1,4 +1,5 @@
 pragma ComponentBehavior: Bound
+import QtCore
 import QtQuick
 import QtQuick.Window
 import QtQuick.Controls.Basic
@@ -18,18 +19,24 @@ ApplicationWindow {
     color: paletteCanvas
     title: "Anime Player"
 
-    readonly property color paletteCanvas: "#111119"
-    readonly property color paletteSidebar: "#161620"
-    readonly property color palettePanel: "#1c1c28"
-    readonly property color paletteRaised: "#242434"
-    readonly property color paletteStroke: "#2b2b3c"
-    readonly property color paletteText: "#f4f2ff"
-    readonly property color paletteMuted: "#aaa8bd"
-    readonly property color paletteFaint: "#77748d"
-    readonly property color paletteAccent: "#b6a4ff"
-    readonly property color paletteOnAccent: "#211a37"
-    readonly property color paletteSuccess: "#9be3c8"
-    readonly property color paletteWarning: "#f1c18d"
+    readonly property var themeModes: ["light", "dark", "system"]
+    readonly property string themeMode: themeModes.includes(appearance.themeMode) ? appearance.themeMode : "system"
+    readonly property bool darkTheme: themeMode === "dark" || (themeMode === "system" && Application.styleHints.colorScheme !== Qt.ColorScheme.Light)
+    readonly property color paletteCanvas: darkTheme ? "#111119" : "#f6f5fb"
+    readonly property color paletteSidebar: darkTheme ? "#161620" : "#ffffff"
+    readonly property color palettePanel: darkTheme ? "#1c1c28" : "#f1eff7"
+    readonly property color paletteRaised: darkTheme ? "#242434" : "#ebe7f7"
+    readonly property color paletteStroke: darkTheme ? "#2b2b3c" : "#d8d2e6"
+    readonly property color paletteText: darkTheme ? "#f4f2ff" : "#251f35"
+    readonly property color paletteMuted: darkTheme ? "#aaa8bd" : "#555164"
+    readonly property color paletteFaint: darkTheme ? "#8e8ba4" : "#686379"
+    readonly property color paletteAccent: darkTheme ? "#b6a4ff" : "#6046af"
+    readonly property color paletteOnAccent: darkTheme ? "#211a37" : "#ffffff"
+    readonly property color paletteSuccess: darkTheme ? "#9be3c8" : "#256c52"
+    readonly property color paletteWarning: darkTheme ? "#f1c18d" : "#894915"
+    readonly property color paletteScore: darkTheme ? "#e9cb87" : "#835916"
+    readonly property color paletteSelected: darkTheme ? "#2b2440" : "#eae2ff"
+    readonly property color paletteTrack: darkTheme ? "#414052" : "#d0c9de"
 
     font.family: "Microsoft YaHei UI"
     palette.window: paletteCanvas
@@ -44,6 +51,14 @@ ApplicationWindow {
     palette.mid: paletteStroke
     palette.dark: paletteStroke
     palette.placeholderText: paletteFaint
+    palette.link: paletteAccent
+
+    Settings {
+        id: appearance
+        category: "Appearance"
+        location: typeof appearanceSettingsUrl !== "undefined" ? appearanceSettingsUrl : ""
+        property string themeMode: "system"
+    }
 
     property string route: "discover"
     property string previousRoute: "discover"
@@ -249,8 +264,17 @@ ApplicationWindow {
         }
     }
 
-    function canRedownload(state, path) {
-        return !path && (state === "deleted" || state === "cleaned" || state === "已清理" || state === "文件缺失");
+    function episodeActionLabel(action) {
+        switch (action) {
+        case "play": return "播放";
+        case "download": return "下载";
+        case "reserve": return "预约";
+        case "reserved": return "取消预约";
+        case "retry": return "重试";
+        case "pending": return "下载中";
+        case "checking": return "查找中";
+        default: return "";
+        }
     }
 
     function nativePath(path) {
@@ -262,6 +286,58 @@ ApplicationWindow {
         color: shell.paletteMuted
         font.pixelSize: 12
         elide: Text.ElideRight
+    }
+
+    component ScoreStars: RowLayout {
+        id: ratingStars
+        required property real score
+        readonly property bool hasScore: score > 0
+        readonly property int halfStars: Math.min(10, Math.max(0, Math.round(score)))
+        spacing: 8
+        Accessible.role: Accessible.StaticText
+        Accessible.name: hasScore ? "Bangumi 评分 " + score.toFixed(1) + "，满分 10" : "暂无评分"
+
+        Row {
+            visible: ratingStars.hasScore
+            spacing: 2
+            Accessible.ignored: true
+
+            Repeater {
+                model: 5
+                delegate: Item {
+                    id: star
+                    required property int index
+                    readonly property real fill: Math.min(1, Math.max(0, (ratingStars.halfStars - index * 2) / 2))
+                    width: outline.implicitWidth
+                    height: outline.implicitHeight
+
+                    Text {
+                        id: outline
+                        text: "★"
+                        font.pixelSize: 17
+                        color: shell.paletteTrack
+                    }
+                    Item {
+                        width: star.width * star.fill
+                        height: star.height
+                        clip: true
+                        Text {
+                            width: star.width
+                            text: outline.text
+                            font: outline.font
+                            color: shell.paletteScore
+                        }
+                    }
+                }
+            }
+        }
+        Caption {
+            text: ratingStars.hasScore ? ratingStars.score.toFixed(1) : "暂无评分"
+            color: ratingStars.hasScore ? shell.paletteScore : shell.paletteFaint
+            font.pixelSize: 14
+            font.bold: ratingStars.hasScore
+            Accessible.ignored: true
+        }
     }
 
     component Action: Button {
@@ -285,7 +361,7 @@ ApplicationWindow {
         }
         background: Rectangle {
             radius: 6
-            color: control.primary ? (control.down ? "#9d87f4" : control.hovered ? "#c7baff" : shell.paletteAccent) : (control.down ? "#36364a" : control.hovered ? shell.paletteRaised : control.quiet ? "transparent" : shell.palettePanel)
+            color: control.primary ? (control.down ? Qt.darker(shell.paletteAccent, 1.12) : control.hovered ? Qt.lighter(shell.paletteAccent, 1.1) : shell.paletteAccent) : (control.down ? shell.paletteSelected : control.hovered ? shell.paletteRaised : control.quiet ? "transparent" : shell.palettePanel)
             border.color: control.activeFocus ? shell.paletteAccent : control.primary || control.quiet ? "transparent" : shell.paletteStroke
             border.width: 1
         }
@@ -343,7 +419,7 @@ ApplicationWindow {
         rightPadding: 9
         focusPolicy: Qt.TabFocus
         background: Rectangle {
-            color: nav.selected ? "#2b2440" : nav.hovered ? "#212130" : "transparent"
+            color: nav.selected ? shell.paletteSelected : nav.hovered ? shell.paletteRaised : "transparent"
             radius: 7
             border.color: nav.activeFocus ? shell.paletteAccent : "transparent"
             Rectangle {
@@ -592,7 +668,7 @@ ApplicationWindow {
             width: rail.availableWidth
             height: 4
             radius: 2
-            color: "#3e3b50"
+            color: shell.paletteTrack
             Rectangle {
                 width: rail.visualPosition * parent.width
                 height: parent.height
@@ -606,9 +682,9 @@ ApplicationWindow {
             width: 12
             height: 12
             radius: 6
-            color: "#ded4ff"
+            color: shell.darkTheme ? "#ded4ff" : shell.paletteAccent
             border.width: rail.activeFocus ? 1 : 0
-            border.color: "#ffffff"
+            border.color: shell.paletteText
         }
     }
 
@@ -886,8 +962,8 @@ ApplicationWindow {
                                 Layout.preferredHeight: featuredContent.implicitHeight + 26
                                 visible: shell.homeDiscovery
                                 radius: 10
-                                color: "#211d2d"
-                                border.color: "#3a304a"
+                                color: shell.darkTheme ? "#211d2d" : shell.palettePanel
+                                border.color: shell.darkTheme ? "#3a304a" : shell.paletteStroke
 
                                 ColumnLayout {
                                     id: featuredContent
@@ -995,7 +1071,7 @@ ApplicationWindow {
                                         spacing: 3
                                         Action {
                                             objectName: "discoveryGridMode"
-                                            text: "网格"
+                                            text: "网格模式"
                                             primary: app.discoveryMode !== "schedule"
                                             quiet: true
                                             onClicked: app.setDiscoveryMode("grid")
@@ -1324,10 +1400,9 @@ ApplicationWindow {
                                         maximumLineCount: 2
                                         elide: Text.ElideRight
                                     }
-                                    Caption {
-                                        text: Number(app.detail.score) > 0 ? "Bangumi 评分  " + Number(app.detail.score).toFixed(1) : "暂无评分"
-                                        color: Number(app.detail.score) > 0 ? "#e9cb87" : shell.paletteFaint
-                                        font.pixelSize: 13
+                                    ScoreStars {
+                                        objectName: "subjectScoreStars"
+                                        score: Number(app.detail.score) || 0
                                     }
                                     Label {
                                         Layout.fillWidth: true
@@ -1347,7 +1422,7 @@ ApplicationWindow {
                                         }
                                         Action {
                                             text: "检查更新"
-                                            visible: app.isFollowing
+                                            enabled: !!app.detail.id
                                             quiet: true
                                             onClicked: app.refresh()
                                         }
@@ -1379,6 +1454,9 @@ ApplicationWindow {
                                     id: episodeRow
                                     required property var modelData
                                     readonly property string episodePath: modelData.path || ""
+                                    readonly property string episodeAction: modelData.action || (episodePath ? "play" : "")
+                                    readonly property string actionLabel: shell.episodeActionLabel(episodeAction)
+                                    readonly property string stateText: shell.stateLabel(modelData.state)
                                     Layout.fillWidth: true
                                     Layout.leftMargin: 30
                                     Layout.rightMargin: 30
@@ -1405,18 +1483,27 @@ ApplicationWindow {
                                             textFormat: Text.PlainText
                                         }
                                         Caption {
-                                            text: shell.stateLabel(episodeRow.modelData.state)
+                                            Layout.maximumWidth: 155
+                                            text: episodeRow.stateText
+                                            visible: text !== episodeRow.actionLabel
                                             color: episodeRow.episodePath ? shell.paletteSuccess : shell.paletteMuted
                                         }
                                         Action {
-                                            visible: !!episodeRow.episodePath || shell.canRedownload(episodeRow.modelData.state, episodeRow.episodePath)
-                                            text: episodeRow.episodePath ? "播放" : "重新下载"
-                                            primary: !!episodeRow.episodePath
+                                            objectName: "episodeAction-" + episodeRow.modelData.number
+                                            visible: episodeRow.actionLabel.length > 0
+                                            enabled: !["checking", "pending"].includes(episodeRow.episodeAction)
+                                            Layout.preferredWidth: 82
+                                            text: episodeRow.actionLabel
+                                            Accessible.name: "第 " + episodeRow.modelData.number + " 集" + text
+                                            primary: episodeRow.episodeAction === "play" || episodeRow.episodeAction === "download"
+                                            quiet: episodeRow.episodeAction === "reserved"
                                             onClicked: {
-                                                if (episodeRow.episodePath)
+                                                if (episodeRow.episodeAction === "play")
                                                     shell.openVideo(episodeRow.episodePath);
+                                                else if (episodeRow.episodeAction === "reserved")
+                                                    app.cancelReservation(episodeRow.modelData.number);
                                                 else
-                                                    app.redownload(episodeRow.modelData.number);
+                                                    app.requestEpisode(episodeRow.modelData.number);
                                             }
                                         }
                                     }
@@ -1506,7 +1593,7 @@ ApplicationWindow {
                                             Layout.preferredWidth: 39
                                             Layout.preferredHeight: 39
                                             radius: 7
-                                            color: "#312842"
+                                            color: shell.paletteSelected
                                             Label {
                                                 anchors.centerIn: parent
                                                 text: collectionCard.isLibrary ? "▶" : "↓"
@@ -1543,7 +1630,7 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 Layout.preferredHeight: 3
                                                 visible: !collectionCard.isLibrary && collectionCard.transferable
-                                                color: "#414052"
+                                                color: shell.paletteTrack
                                                 radius: 2
                                                 Rectangle {
                                                     height: parent.height
@@ -1622,6 +1709,53 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 30
                                 Layout.rightMargin: 30
+                                Layout.preferredHeight: 66
+                                radius: 9
+                                color: shell.paletteSidebar
+                                border.color: shell.paletteStroke
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 15
+                                    anchors.rightMargin: 15
+                                    spacing: 12
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: "界面主题"
+                                        color: shell.paletteText
+                                        font.bold: true
+                                        font.pixelSize: 16
+                                    }
+
+                                    RowLayout {
+                                        spacing: 3
+
+                                        Repeater {
+                                            model: ["明亮", "黑暗", "跟随系统"]
+                                            delegate: Action {
+                                                required property int index
+                                                required property string modelData
+                                                readonly property string mode: shell.themeModes[index]
+                                                objectName: "theme-" + mode
+                                                text: modelData
+                                                primary: shell.themeMode === mode
+                                                quiet: true
+                                                Accessible.name: "界面主题 " + text
+                                                onClicked: {
+                                                    appearance.themeMode = mode;
+                                                    appearance.sync();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 30
+                                Layout.rightMargin: 30
                                 Layout.preferredHeight: 147
                                 radius: 9
                                 color: shell.paletteSidebar
@@ -1681,7 +1815,7 @@ ApplicationWindow {
                                 Layout.rightMargin: 30
                                 Caption {
                                     Layout.fillWidth: true
-                                    text: "关闭窗口后可在系统托盘继续检查追番。"
+                                    text: "关闭窗口后，托盘会继续检查追番和已预约分集。"
                                     wrapMode: Text.Wrap
                                 }
                                 Action {

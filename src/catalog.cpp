@@ -94,23 +94,31 @@ bool extensionIn(const QString &path, const QSet<QString> &extensions) {
 }
 }
 
-QList<Release> readFeed(const QByteArray &payload, int expectedSubject, QString *error) {
+QList<Release> readFeed(const QByteArray &payload, int expectedSubject, QString *error, int *itemCount) {
     QXmlStreamReader xml(payload);
     QList<Release> entries;
+    int count = 0;
+    bool rss = false;
+    bool channel = false;
     while (!xml.atEnd()) {
         const auto token = xml.readNext();
         if (token == QXmlStreamReader::DTD) {
             xml.raiseError(QStringLiteral("RSS DTD is not supported"));
             break;
         }
-        if (xml.isStartElement() && xml.name() == QStringLiteral("item") && xml.namespaceUri().isEmpty()) {
+        if (!xml.isStartElement() || !xml.namespaceUri().isEmpty()) continue;
+        if (xml.name() == QStringLiteral("rss")) rss = true;
+        if (xml.name() == QStringLiteral("channel")) channel = true;
+        if (xml.name() == QStringLiteral("item")) {
+            ++count;
             auto item = readItem(xml);
             if (item.subject == expectedSubject && item.language > 0 && item.episode > 0 && torrentUrl(item.url))
                 entries.append(std::move(item));
         }
     }
-    if (xml.hasError()) {
-        if (error) *error = xml.errorString();
+    if (itemCount) *itemCount = count;
+    if (xml.hasError() || !rss || !channel) {
+        if (error) *error = xml.hasError() ? xml.errorString() : QStringLiteral("无法识别 AniBT RSS");
         return {};
     }
     return entries;
@@ -173,17 +181,40 @@ void Catalog::search(const QString &keyword, Reply callback) {
     request(url, QJsonDocument(requestBody).toJson(QJsonDocument::Compact), 3 * 1024 * 1024, std::move(callback));
 }
 void Catalog::episodes(int subject, Reply callback) {
+    episodePage(subject, 0, {}, std::move(callback));
+}
+void Catalog::episodePage(int subject, int offset, QJsonArray episodes, Reply callback) {
+    constexpr int batchSize = 100;
+    constexpr int maxEpisodes = 5000;
     auto url = httpsUrl(QStringLiteral("api.bgm.tv"), QStringLiteral("/v0/episodes"));
-    url.setQuery(QStringLiteral("subject_id=%1&type=0&limit=100").arg(subject));
-    request(url, {}, 1024 * 1024, std::move(callback));
+    url.setQuery(QStringLiteral("subject_id=%1&type=0&limit=%2&offset=%3").arg(subject).arg(batchSize).arg(offset));
+    request(url, {}, 1024 * 1024, [this, subject, offset, episodes = std::move(episodes), callback = std::move(callback)](
+        QByteArray bytes, QString error) mutable {
+        const auto page = QJsonDocument::fromJson(bytes).object();
+        if (error.isEmpty() && !page.value("data").isArray()) error = QStringLiteral("无法识别分集数据");
+        if (error.isEmpty() && page.value("offset").toInt(offset) != offset) error = QStringLiteral("分集分页异常");
+        if (error.isEmpty()) {
+            const auto current = page.value("data").toArray();
+            for (const auto &entry : current) episodes.append(entry);
+            const int next = offset + int(current.size());
+            const int total = page.value("total").toInt(next);
+            if (!current.isEmpty() && next < total && next < maxEpisodes) {
+                episodePage(subject, next, std::move(episodes), std::move(callback));
+                return;
+            }
+        }
+        callback(QJsonDocument(QJsonObject{{"data", episodes}}).toJson(QJsonDocument::Compact), error);
+    });
 }
 void Catalog::subject(int subject, Reply callback) {
     request(httpsUrl(QStringLiteral("api.bgm.tv"), QStringLiteral("/v0/subjects/%1").arg(subject)), {},
             1024 * 1024, std::move(callback));
 }
-void Catalog::feed(int subject, Reply callback) {
+void Catalog::feed(int subject, Reply callback, int episode) {
     auto url = httpsUrl(QStringLiteral("anibt.net"), QStringLiteral("/rss/anime.xml"));
-    url.setQuery(QStringLiteral("bgmId=%1&limit=40").arg(subject));
+    auto query = QStringLiteral("bgmId=%1").arg(subject);
+    if (episode > 0) query += QStringLiteral("&episode=%1").arg(episode);
+    url.setQuery(query);
     request(url, {}, 5 * 1024 * 1024, std::move(callback));
 }
 void Catalog::torrent(const QUrl &url, Reply callback) {

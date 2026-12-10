@@ -16,17 +16,22 @@
 #include <QStyle>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 QList<Episode> decodeEpisodes(const QByteArray &data) {
     QList<Episode> result;
     const auto episodes = QJsonDocument::fromJson(data).object().value("data").toArray();
+    QSet<int> seen;
     for (const auto &entry : episodes) {
         const auto fields = entry.toObject();
         const auto number = fields.value("sort").toDouble();
-        if (fields.value("type").toInt() != 0 || number <= 0 || std::floor(number) != number) continue;
+        if (fields.value("type").toInt() != 0 || number <= 0 || number > std::numeric_limits<int>::max() ||
+            std::floor(number) != number || seen.contains(int(number))) continue;
+        seen.insert(int(number));
         const auto title = fields.value("name_cn").toString();
-        result.append({fields.value("id").toInt(), int(number), title.isEmpty() ? fields.value("name").toString() : title});
+        result.append({fields.value("id").toInt(), int(number), title.isEmpty() ? fields.value("name").toString() : title,
+                       QDate::fromString(fields.value("airdate").toString(), Qt::ISODate)});
     }
     return result;
 }
@@ -61,7 +66,7 @@ Controller::Controller(QString dataDirectory, Player *player, bool schedule, QOb
     const auto shelf = QJsonDocument::fromJson(library_.cached(QStringLiteral("featured:anime"))).object();
     featured_ = shelf.value("items").toArray().toVariantList();
     featuredUpdated_ = QDateTime::fromString(shelf.value("time").toString(), Qt::ISODate);
-    if (!featured_.isEmpty()) featuredStatus_ = QStringLiteral("官网近 30 日标记");
+    if (!featured_.isEmpty()) featuredStatus_ = QStringLiteral("根据最近 30 日标记");
     discoveryUpdate_.setSingleShot(true);
     discoveryUpdate_.setInterval(180);
     connect(&discoveryUpdate_, &QTimer::timeout, this, &Controller::arrangeCards);
@@ -191,33 +196,70 @@ QVariantList Controller::tasks() const {
 }
 QVariantList Controller::episodes() const {
     const auto subject = detail_.value("id").toInt();
-    auto rows = library_.mediaFor(subject);
-    auto queue = library_.pending();
+    if (subject <= 0) return {};
+    QHash<int, QVariantMap> files;
+    for (const auto &entry : library_.mediaFor(subject)) {
+        const auto file = entry.toMap();
+        const auto number = file.value("episode").toInt();
+        if (!files.contains(number) || (!hasPath(files.value(number)) && hasPath(file))) files.insert(number, file);
+    }
+    QHash<int, QVariantMap> tasks;
+    for (const auto &entry : library_.pendingFor(subject)) {
+        const auto task = entry.toMap();
+        tasks.insert(task.value("episode").toInt(), task);
+    }
+    QSet<int> reserved;
+    for (const auto &entry : library_.reservations(subject)) reserved.insert(entry.toMap().value("episode").toInt());
+
     QVariantList result;
-    for (const auto &episode : currentEpisodes_) {
-        QVariantMap row{{"number", episode.number}, {"title", episode.title}, {"path", QStringLiteral("")},
-                        {"state", QStringLiteral("未下载")}};
-        for (const auto &task : queue) {
-            const auto fields = task.toMap();
-            if (fields.value("subject").toInt() == subject && fields.value("episode").toInt() == episode.number)
-                row.insert("state", fields.value("state") == QStringLiteral("failed") ? QStringLiteral("下载中断") : QStringLiteral("等待下载或下载中"));
+    const auto today = QDate::currentDate();
+    for (const auto &episode : listedEpisodes()) {
+        const auto number = episode.number;
+        const SourceKey key{subject, number};
+        const auto file = files.value(number);
+        const auto task = tasks.value(number);
+        const auto exact = currentExactSources_.constFind(number);
+        QString action;
+        QString state;
+        QString path;
+        if (hasPath(file)) {
+            action = QStringLiteral("play");
+            state = file.value("watched").toBool() ? QStringLiteral("已看") : QStringLiteral("可播放");
+            path = file.value("path").toString();
+        } else if (!task.isEmpty()) {
+            const bool failed = task.value("state").toString() == QStringLiteral("failed");
+            action = failed ? QStringLiteral("retry") : QStringLiteral("pending");
+            state = failed ? QStringLiteral("下载中断") : QStringLiteral("等待下载或下载中");
+        } else if (fetching_.contains(key)) {
+            action = QStringLiteral("pending");
+            state = QStringLiteral("正在检查种子");
+        } else if (reserved.contains(number)) {
+            action = QStringLiteral("reserved");
+            state = QStringLiteral("等待中文字幕资源");
+        } else if (detailRelease(number)) {
+            action = QStringLiteral("download");
+            if (file.value("deleted").toBool()) state = QStringLiteral("已清理 · 可重新下载");
+            else if (!file.isEmpty()) state = QStringLiteral("文件缺失 · 可重新下载");
+            else state = QStringLiteral("有中文字幕资源");
+        } else if (checkingDetailSource_ || (currentSource_.truncated && exact == currentExactSources_.cend() &&
+                   episode.id > 0 && (!episode.airDate.isValid() || episode.airDate <= today))) {
+            action = QStringLiteral("checking");
+            state = QStringLiteral("正在检查资源");
+        } else if (!currentSource_.error.isEmpty() || (exact != currentExactSources_.cend() && !exact->error.isEmpty())) {
+            action = QStringLiteral("unavailable");
+            state = QStringLiteral("种子源暂不可用");
+        } else {
+            action = QStringLiteral("reserve");
+            state = QStringLiteral("暂无合适的中文字幕资源");
         }
-        for (const auto &media : rows) {
-            const auto fields = media.toMap();
-            if (fields.value("episode").toInt() != episode.number) continue;
-            if (hasPath(fields)) row.insert("path", fields.value("path"));
-            row.insert("state", hasPath(fields) ? (fields.value("watched").toBool() ? QStringLiteral("已看") : QStringLiteral("可播放"))
-                                                   : fields.value("deleted").toBool() ? QStringLiteral("已清理") : QStringLiteral("文件缺失"));
-            break;
-        }
-        result.append(row);
+        if (const auto error = episodeErrors_.constFind(key); error != episodeErrors_.cend()) state = *error;
+        result.append(QVariantMap{{"number", number}, {"title", episode.title}, {"path", path},
+                                  {"state", state}, {"action", action}});
     }
     return result;
 }
 bool Controller::isFollowing() const {
-    const auto subject = detail_.value("id").toInt();
-    const auto all = library_.following();
-    return std::any_of(all.cbegin(), all.cend(), [subject](const QVariant &row) { return row.toMap().value("id").toInt() == subject; });
+    return library_.isFollowing(detail_.value("id").toInt());
 }
 bool Controller::cleanupEnabled() const { return library_.options().value("enabled").toBool(); }
 int Controller::keepDays() const { return library_.options().value("days", 7).toInt(); }
@@ -245,7 +287,7 @@ void Controller::refreshFeatured() {
         } else {
             featured_ = cards;
             featuredUpdated_ = QDateTime::currentDateTimeUtc();
-            featuredStatus_ = QStringLiteral("官网近 30 日标记");
+            featuredStatus_ = QStringLiteral("根据最近 30 日标记");
             const QJsonObject cache{{"time", featuredUpdated_.toString(Qt::ISODate)},
                                     {"items", QJsonArray::fromVariantList(featured_)}};
             library_.cache(QStringLiteral("featured:anime"), QJsonDocument(cache).toJson(QJsonDocument::Compact));
@@ -398,11 +440,19 @@ void Controller::openSubject(const QVariantMap &card) {
     const auto subject = card.value("id").toInt();
     if (subject <= 0) return;
     detail_ = card;
-    currentEpisodes_.clear();
+    currentEpisodes_ = decodeEpisodes(library_.cached(QStringLiteral("episodes:") + QString::number(subject)));
+    currentSource_ = {};
+    currentExactSources_.clear();
+    checkingDetailSource_ = true;
+    announcedEpisodes_ = 0;
     const auto key = QStringLiteral("subject:") + QString::number(subject);
     const auto cached = QJsonDocument::fromJson(library_.cached(key)).object();
-    if (cached.value("id").toInt() == subject) detail_ = subjectCard(cached);
+    if (cached.value("id").toInt() == subject) {
+        detail_ = subjectCard(cached);
+        announcedEpisodes_ = cached.value("eps").toInt();
+    }
     emit detailChanged();
+    refreshDetailSource(subject);
     catalog_.subject(subject, [this, subject, key](QByteArray bytes, const QString &problem) {
         if (!problem.isEmpty()) return;
         const auto fields = QJsonDocument::fromJson(bytes).object();
@@ -410,7 +460,9 @@ void Controller::openSubject(const QVariantMap &card) {
         library_.cache(key, bytes);
         if (detail_.value("id").toInt() == subject) {
             detail_ = subjectCard(fields);
+            announcedEpisodes_ = fields.value("eps").toInt();
             emit detailChanged();
+            checkNextDetailEpisode();
         }
     });
     updateEpisodes(subject, [this, subject](EpisodeList listed, const QString &problem) {
@@ -418,18 +470,122 @@ void Controller::openSubject(const QVariantMap &card) {
         currentEpisodes_ = std::move(listed);
         if (!problem.isEmpty() && currentEpisodes_.isEmpty()) setNotice(QStringLiteral("暂时无法获取分集"));
         emit detailChanged();
+        checkNextDetailEpisode();
     });
 }
-void Controller::updateEpisodes(int subject, std::function<void(EpisodeList, QString)> callback) {
+Controller::EpisodeList Controller::listedEpisodes() const {
+    auto listed = currentEpisodes_;
+    // Bangumi's wiki episode count can be known before its individual records exist.
+    // A series using continuing episode numbers cannot use those one-based placeholders.
+    const int subject = detail_.value("id").toInt();
+    if (announcedEpisodes_ > 0 && announcedEpisodes_ <= 100 &&
+        std::none_of(listed.cbegin(), listed.cend(), [this](const Episode &episode) {
+            return episode.number > announcedEpisodes_;
+        })) {
+        QSet<int> numbers;
+        for (const auto &episode : listed) numbers.insert(episode.number);
+        for (int number = 1; number <= announcedEpisodes_; ++number)
+            if (!numbers.contains(number)) listed.append({0, number, {}, {}});
+    }
+    // A saved reservation remains manageable if the upstream episode list changes.
+    for (const auto &entry : library_.reservations(subject)) {
+        const auto saved = entry.toMap();
+        const int number = saved.value("episode").toInt();
+        if (std::none_of(listed.cbegin(), listed.cend(), [number](const Episode &episode) { return episode.number == number; }))
+            listed.append({0, number, {}, QDate::fromString(saved.value("air_date").toString(), Qt::ISODate)});
+    }
+    std::sort(listed.begin(), listed.end(), [](const Episode &left, const Episode &right) { return left.number < right.number; });
+    return listed;
+}
+void Controller::updateEpisodes(int subject, EpisodeCallback callback) {
     const auto key = QStringLiteral("episodes:") + QString::number(subject);
-    catalog_.episodes(subject, [this, key, callback = std::move(callback)](QByteArray bytes, QString problem) {
-        if (problem.isEmpty() && QJsonDocument::fromJson(bytes).isObject()) library_.cache(key, bytes);
+    auto &waiting = episodeRequests_[subject];
+    waiting.append(std::move(callback));
+    if (waiting.size() != 1) return;
+    catalog_.episodes(subject, [this, key, subject](QByteArray bytes, QString problem) {
+        auto known = decodeEpisodes(bytes);
+        if (problem.isEmpty()) library_.cache(key, bytes);
         else {
-            if (problem.isEmpty()) problem = QStringLiteral("无法识别分集数据");
-            bytes = library_.cached(key);
+            const auto cached = decodeEpisodes(library_.cached(key));
+            if (cached.size() > known.size()) known = cached;
         }
-        callback(decodeEpisodes(bytes), problem);
+        const auto callbacks = episodeRequests_.take(subject);
+        for (const auto &callback : callbacks) callback(known, problem);
     });
+}
+void Controller::refreshDetailSource(int subject) {
+    if (quitting_ || subject <= 0) return;
+    const auto generation = ++detailSourceGeneration_;
+    checkingDetailSource_ = true;
+    emit detailChanged();
+    updateSource(subject, 0, [this, generation](const SourceResult &source) {
+        if (generation != detailSourceGeneration_) return;
+        currentSource_ = source;
+        currentExactSources_.clear();
+        checkingDetailSource_ = false;
+        emit detailChanged();
+        checkNextDetailEpisode();
+    });
+}
+void Controller::checkNextDetailEpisode() {
+    if (quitting_ || checkingDetailSource_ || detailExactActive_ || !currentSource_.truncated) return;
+    int episode = 0;
+    for (const auto &entry : episodes()) {
+        const auto row = entry.toMap();
+        if (row.value("action").toString() == QStringLiteral("checking")) {
+            episode = row.value("number").toInt();
+            break;
+        }
+    }
+    if (episode <= 0) return;
+    const int generation = detailSourceGeneration_;
+    detailExactActive_ = true;
+    updateSource(detail_.value("id").toInt(), episode, [this, episode, generation](const SourceResult &source) {
+        detailExactActive_ = false;
+        if (generation == detailSourceGeneration_) {
+            currentExactSources_.insert(episode, source);
+            emit detailChanged();
+        }
+        checkNextDetailEpisode();
+    });
+}
+void Controller::updateSource(int subject, int episode, SourceCallback callback) {
+    const SourceKey key{subject, episode};
+    auto &callbacks = sourceRequests_[key];
+    callbacks.append(std::move(callback));
+    if (callbacks.size() != 1) return;
+    if (episode == 0) startSource(key);
+    else {
+        exactRequests_.enqueue(key);
+        checkNextExactSource();
+    }
+}
+void Controller::startSource(const SourceKey &key) {
+    catalog_.feed(key.first, [this, key](QByteArray bytes, QString error) {
+        if (quitting_) return;
+        SourceResult source;
+        int count = 0;
+        if (error.isEmpty()) source.releases = readFeed(bytes, key.first, &error, &count);
+        source.truncated = error.isEmpty() && key.second == 0 && count >= 100;
+        source.error = std::move(error);
+        const auto callbacks = sourceRequests_.take(key);
+        for (const auto &callback : callbacks) callback(source);
+        if (key.second > 0) QTimer::singleShot(1100, this, [this] {
+            exactSourceActive_ = false;
+            checkNextExactSource();
+        });
+    }, key.second);
+}
+void Controller::checkNextExactSource() {
+    if (quitting_ || exactSourceActive_ || exactRequests_.isEmpty()) return;
+    exactSourceActive_ = true;
+    startSource(exactRequests_.dequeue());
+}
+std::optional<Release> Controller::detailRelease(int episode) const {
+    if (const auto selected = bestRelease(currentSource_.releases, episode)) return selected;
+    const auto exact = currentExactSources_.constFind(episode);
+    if (exact != currentExactSources_.cend()) return bestRelease(exact->releases, episode);
+    return std::nullopt;
 }
 void Controller::toggleFollow() {
     if (detail_.value("id").toInt() <= 0) return;
@@ -440,6 +596,9 @@ void Controller::toggleFollow() {
 }
 void Controller::refresh() {
     for (const auto &row : library_.following()) queueSource(row.toMap());
+    for (const auto &row : library_.reservations()) queueSource(row.toMap());
+    const int subject = detail_.value("id").toInt();
+    if (!checkingDetailSource_) refreshDetailSource(subject);
 }
 void Controller::queueSource(const QVariantMap &card) {
     const auto id = card.value("id").toInt();
@@ -455,82 +614,116 @@ void Controller::pollNext() {
     polling_ = true;
     sourceStatus_[id] = QStringLiteral("正在查找新集");
     emit libraryChanged();
-    updateEpisodes(id, [this, id, card](EpisodeList known, QString problem) {
-        if (quitting_) return;
-        if (!problem.isEmpty() && known.isEmpty()) {
-            sourceStatus_[id] = QStringLiteral("分集资料暂不可用");
-            scheduled_.remove(id);
-            polling_ = false;
-            notifyLibrary();
-            pollNext();
+    updateSource(id, 0, [this, id, card](const SourceResult &source) {
+        if (!source.error.isEmpty()) {
+            sourceStatus_[id] = QStringLiteral("种子源暂不可用");
+            finishPoll(id);
             return;
         }
-        catalog_.feed(id, [this, id, card, known = std::move(known)](QByteArray xml, QString error) {
+        fulfillReservations(card, source);
+        if (!library_.isFollowing(id)) {
+            finishPoll(id);
+            return;
+        }
+        updateEpisodes(id, [this, id, card, releases = source.releases](EpisodeList known, QString problem) {
             if (quitting_) return;
-            QList<Release> releases;
-            if (error.isEmpty()) releases = readFeed(xml, id, &error);
-            if (error.isEmpty()) {
-                const auto follows = library_.following();
-                if (std::any_of(follows.cbegin(), follows.cend(), [id](const QVariant &entry){ return entry.toMap().value("id").toInt() == id; }))
-                    evaluate(card, known, releases, 0);
-            } else sourceStatus_[id] = QStringLiteral("种子源暂不可用");
-            scheduled_.remove(id);
-            polling_ = false;
-            notifyLibrary();
-            QTimer::singleShot(350, this, &Controller::pollNext);
+            if (!problem.isEmpty() && known.isEmpty()) sourceStatus_[id] = QStringLiteral("分集资料暂不可用");
+            else if (library_.isFollowing(id)) evaluate(card, known, releases);
+            finishPoll(id);
         });
     });
 }
-void Controller::evaluate(const QVariantMap &card, const EpisodeList &known, const QList<Release> &releases, int explicitEpisode) {
+void Controller::finishPoll(int subject) {
+    scheduled_.remove(subject);
+    polling_ = false;
+    notifyLibrary();
+    QTimer::singleShot(1100, this, &Controller::pollNext);
+}
+void Controller::evaluate(const QVariantMap &card, const EpisodeList &known, const QList<Release> &releases) {
     const int subject = card.value("id").toInt();
     const auto key = QStringLiteral("subscription-floor:") + QString::number(subject);
     int floor = library_.cached(key).toInt();
     QList<int> matches;
     for (const auto &episode : known) {
-        if (explicitEpisode > 0 && episode.number != explicitEpisode) continue;
         if (bestRelease(releases, episode.number)) matches.append(episode.number);
     }
     if (matches.isEmpty()) {
         sourceStatus_[subject] = QStringLiteral("暂无合适的中文字幕资源");
-        if (explicitEpisode > 0) setNotice(sourceStatus_[subject]);
         return;
     }
     std::sort(matches.begin(), matches.end());
-    if (explicitEpisode == 0 && floor == 0) {
+    if (floor == 0) {
         floor = matches.last();
         library_.cache(key, QByteArray::number(floor));
     }
     sourceStatus_[subject] = QStringLiteral("已检查 · 暂无待下载新集");
     for (const int number : matches) {
-        if ((explicitEpisode == 0 && number < floor) || library_.hasEpisode(subject, number)) continue;
-        if (const auto selected = bestRelease(releases, number)) addCandidate(card, *selected, explicitEpisode > 0);
+        if (number < floor || library_.hasEpisode(subject, number) || library_.hasReservation(subject, number)) continue;
+        if (const auto selected = bestRelease(releases, number)) addCandidate(card, *selected, DownloadReason::Subscription);
     }
 }
-void Controller::addCandidate(const QVariantMap &card, const Release &release, bool requested) {
-    const auto key = QStringLiteral("%1:%2").arg(release.subject).arg(release.episode);
-    if (fetching_.contains(key)) return;
-    fetching_.insert(key);
+void Controller::fulfillReservations(const QVariantMap &card, const SourceResult &source) {
+    const int subject = card.value("id").toInt();
+    for (const auto &entry : library_.reservations(subject)) {
+        const auto reservation = entry.toMap();
+        const int episode = reservation.value("episode").toInt();
+        if (const auto selected = bestRelease(source.releases, episode)) {
+            addCandidate(card, *selected, DownloadReason::Reservation);
+            continue;
+        }
+        const auto date = QDate::fromString(reservation.value("air_date").toString(), Qt::ISODate);
+        if (source.truncated && (!date.isValid() || date <= QDate::currentDate())) checkReservation(card, episode);
+    }
+}
+void Controller::checkReservation(const QVariantMap &card, int episode) {
+    const int subject = card.value("id").toInt();
+    updateSource(subject, episode, [this, subject, episode, card](const SourceResult &source) {
+        if (!library_.hasReservation(subject, episode)) return;
+        if (const auto selected = bestRelease(source.releases, episode))
+            addCandidate(card, *selected, DownloadReason::Reservation);
+    });
+}
+void Controller::addCandidate(const QVariantMap &card, const Release &release, DownloadReason reason) {
+    const SourceKey key{release.subject, release.episode};
+    auto checking = fetching_.find(key);
+    if (checking != fetching_.end()) {
+        if (reason == DownloadReason::Manual ||
+            (reason == DownloadReason::Reservation && *checking == DownloadReason::Subscription)) *checking = reason;
+        return;
+    }
+    fetching_.insert(key, reason);
+    episodeErrors_.remove(key);
     sourceStatus_[release.subject] = QStringLiteral("已找到第 %1 集，正在检查种子").arg(release.episode);
-    catalog_.torrent(release.url, [this, key, card, release, requested](QByteArray seed, QString problem) {
-        fetching_.remove(key);
+    notifyLibrary();
+    catalog_.torrent(release.url, [this, key, card, release](QByteArray seed, QString problem) {
+        const auto reason = fetching_.take(key);
         if (quitting_) return;
-        if (!requested) {
-            const auto followed = library_.following();
-            if (std::none_of(followed.cbegin(), followed.cend(), [&release](const QVariant &row) {
-                return row.toMap().value("id").toInt() == release.subject;
-            })) return;
+        if ((reason == DownloadReason::Subscription && !library_.isFollowing(release.subject)) ||
+            (reason == DownloadReason::Reservation && !library_.hasReservation(release.subject, release.episode))) {
+            notifyLibrary();
+            return;
         }
         auto hash = problem.isEmpty() ? Downloader::inspect(seed, &problem) : QString();
-        if (!hash.isEmpty() && !library_.hasHash(hash) && !library_.hasEpisode(release.subject, release.episode)) {
-            if (!downloader_.saveSeed(hash, seed) ||
-                !library_.putTask(release.subject, release.episode, card.value("title").toString(), hash))
+        const auto existing = library_.taskFor(release.subject, release.episode);
+        const bool replaceReady = reason != DownloadReason::Subscription &&
+                                  existing.value("state").toString() == QStringLiteral("ready");
+        if (!hash.isEmpty() && (existing.isEmpty() || replaceReady)) {
+            const bool newHash = !library_.hasHash(hash) || (replaceReady && existing.value("hash").toString() == hash);
+            if (!newHash || !downloader_.saveSeed(hash, seed) ||
+                !library_.putTask(release.subject, release.episode, card.value("title").toString(), hash, replaceReady))
                 problem = QStringLiteral("无法保存下载任务");
             else {
                 sourceStatus_[release.subject] = QStringLiteral("第 %1 集已加入下载队列").arg(release.episode);
                 downloader_.enqueue(hash);
             }
         }
-        if (!problem.isEmpty()) sourceStatus_[release.subject] = problem;
+        if (!problem.isEmpty()) {
+            sourceStatus_[release.subject] = problem;
+            if (reason == DownloadReason::Manual) {
+                episodeErrors_.insert(key, problem);
+                setNotice(problem);
+            }
+        }
         notifyLibrary();
     });
 }
@@ -552,23 +745,43 @@ void Controller::cancel(const QString &hash) {
     taskStatus_.remove(hash);
     notifyLibrary();
 }
-void Controller::redownload(int number) {
+void Controller::requestEpisode(int number) {
     const auto subject = detail_.value("id").toInt();
-    if (subject <= 0 || number <= 0) return;
-    const auto card = detail_;
-    const auto known = currentEpisodes_;
-    catalog_.feed(subject, [this, subject, known, number, card](QByteArray xml, QString problem) {
-        if (problem.isEmpty()) {
-            const auto releases = readFeed(xml, subject, &problem);
-            if (problem.isEmpty() && bestRelease(releases, number)) {
-                library_.redownload(subject, number);
-                evaluate(card, known, releases, number);
-                notifyLibrary();
-                return;
-            }
+    if (subject <= 0 || number <= 0 || quitting_) return;
+    QString action;
+    for (const auto &entry : episodes()) {
+        const auto row = entry.toMap();
+        if (row.value("number").toInt() == number) {
+            action = row.value("action").toString();
+            break;
         }
-        setNotice(QStringLiteral("暂时找不到可重新下载的同集资源"));
-    });
+    }
+    if (action == QStringLiteral("retry")) {
+        retry(library_.taskFor(subject, number).value("hash").toString());
+    } else if (action == QStringLiteral("download")) {
+        if (const auto selected = detailRelease(number)) addCandidate(detail_, *selected, DownloadReason::Manual);
+    } else if (action == QStringLiteral("reserve")) {
+        const auto known = listedEpisodes();
+        const auto episode = std::find_if(known.cbegin(), known.cend(), [number](const Episode &value) { return value.number == number; });
+        if (episode == known.cend()) return;
+        episodeErrors_.remove({subject, number});
+        if (!library_.reserveEpisode(subject, number, detail_.value("title").toString(), episode->airDate)) {
+            setNotice(QStringLiteral("无法保存预约"));
+            return;
+        }
+        notifyLibrary();
+        if (currentSource_.truncated && !currentExactSources_.contains(number)) checkReservation(detail_, number);
+    }
+}
+void Controller::cancelReservation(int number) {
+    const int subject = detail_.value("id").toInt();
+    if (subject <= 0 || number <= 0 || !library_.hasReservation(subject, number)) return;
+    if (!library_.cancelReservation(subject, number)) {
+        setNotice(QStringLiteral("无法取消预约"));
+        return;
+    }
+    notifyLibrary();
+    checkNextDetailEpisode();
 }
 
 void Controller::openLocal(const QUrl &url) {

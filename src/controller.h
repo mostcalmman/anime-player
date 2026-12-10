@@ -71,7 +71,8 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void retry(const QString &hash);
     Q_INVOKABLE void cancel(const QString &hash);
-    Q_INVOKABLE void redownload(int episode);
+    Q_INVOKABLE void requestEpisode(int episode);
+    Q_INVOKABLE void cancelReservation(int episode);
     Q_INVOKABLE void openLocal(const QUrl &url);
     Q_INVOKABLE void playPath(const QString &path);
     Q_INVOKABLE void markWatched(const QString &path, bool watched);
@@ -91,6 +92,15 @@ signals:
 
 private:
     using EpisodeList = QList<Episode>;
+    using EpisodeCallback = std::function<void(EpisodeList, QString)>;
+    struct SourceResult {
+        QList<Release> releases;
+        QString error;
+        bool truncated = false;
+    };
+    using SourceCallback = std::function<void(const SourceResult &)>;
+    using SourceKey = QPair<int, int>;
+    enum class DownloadReason { Subscription, Reservation, Manual };
     void setNotice(const QString &text);
     void notifyLibrary();
     void requestCards(const QString &key, bool calendar, const QString &keyword = {});
@@ -99,11 +109,21 @@ private:
     void prepareMetadata();
     void fetchMoreMetadata();
     void refreshFeatured();
-    void updateEpisodes(int subject, std::function<void(EpisodeList, QString)> callback);
+    void updateEpisodes(int subject, EpisodeCallback callback);
+    EpisodeList listedEpisodes() const;
+    void refreshDetailSource(int subject);
+    void checkNextDetailEpisode();
+    void updateSource(int subject, int episode, SourceCallback callback);
+    void startSource(const SourceKey &key);
+    void checkNextExactSource();
+    std::optional<Release> detailRelease(int episode) const;
     void queueSource(const QVariantMap &card);
     void pollNext();
-    void evaluate(const QVariantMap &card, const EpisodeList &known, const QList<Release> &releases, int explicitEpisode);
-    void addCandidate(const QVariantMap &card, const Release &release, bool requested);
+    void finishPoll(int subject);
+    void evaluate(const QVariantMap &card, const EpisodeList &known, const QList<Release> &releases);
+    void fulfillReservations(const QVariantMap &card, const SourceResult &source);
+    void checkReservation(const QVariantMap &card, int episode);
+    void addCandidate(const QVariantMap &card, const Release &release, DownloadReason reason);
     void updateProgress();
     void storeWatch();
     void revealWindow();
@@ -136,11 +156,22 @@ private:
     QTimer discoveryUpdate_;
     QVariantMap detail_;
     EpisodeList currentEpisodes_;
+    QHash<int, QList<EpisodeCallback>> episodeRequests_;
+    int announcedEpisodes_ = 0;
+    SourceResult currentSource_;
+    QHash<int, SourceResult> currentExactSources_;
+    QHash<SourceKey, QList<SourceCallback>> sourceRequests_;
+    QQueue<SourceKey> exactRequests_;
+    int detailSourceGeneration_ = 0;
+    bool checkingDetailSource_ = false;
+    bool detailExactActive_ = false;
+    bool exactSourceActive_ = false;
     QHash<int, QString> sourceStatus_;
+    QHash<SourceKey, QString> episodeErrors_;
     QHash<QString, QVariantMap> taskStatus_;
     QQueue<QVariantMap> polls_;
     QSet<int> scheduled_;
-    QSet<QString> fetching_;
+    QHash<SourceKey, DownloadReason> fetching_;
     QList<QPair<double, double>> watchedIntervals_;
     QString trackedPath_;
     QString coverageKey_;

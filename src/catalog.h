@@ -15,6 +15,7 @@ struct Episode {
     int id = 0;
     int number = 0;
     QString title;
+    QDate airDate;
 };
 
 struct Release {
@@ -27,7 +28,7 @@ struct Release {
     QString title;
 };
 
-QList<Release> readFeed(const QByteArray &xml, int expectedSubject, QString *error = nullptr);
+QList<Release> readFeed(const QByteArray &xml, int expectedSubject, QString *error = nullptr, int *itemCount = nullptr);
 std::optional<Release> bestRelease(const QList<Release> &entries, int episode);
 QVariantMap subjectCard(const QJsonObject &subject);
 bool isVideo(const QString &path);
@@ -43,9 +44,10 @@ public:
     void search(const QString &keyword, Reply callback);
     void subject(int subject, Reply callback);
     void episodes(int subject, Reply callback);
-    void feed(int subject, Reply callback);
+    void feed(int subject, Reply callback, int episode = 0);
     void torrent(const QUrl &url, Reply callback);
 private:
+    void episodePage(int subject, int totalOffset, QJsonArray episodes, Reply callback);
     void request(const QUrl &url, QByteArray post, qsizetype limit, Reply callback);
     QNetworkAccessManager network_;
 };

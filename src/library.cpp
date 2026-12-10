@@ -40,6 +40,7 @@ Library::Library(const QString &path)
     const QStringList schema{
         QStringLiteral("PRAGMA busy_timeout=3000"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS following (id INTEGER PRIMARY KEY,title TEXT NOT NULL,image TEXT,score REAL,summary TEXT)"),
+        QStringLiteral("CREATE TABLE IF NOT EXISTS reservations (subject INTEGER NOT NULL,episode INTEGER NOT NULL,title TEXT NOT NULL,air_date TEXT,PRIMARY KEY(subject,episode))"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS tasks (subject INTEGER,episode INTEGER,title TEXT,hash TEXT PRIMARY KEY,state TEXT,detail TEXT, UNIQUE(subject,episode))"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS media (path TEXT PRIMARY KEY,subject INTEGER,episode INTEGER,title TEXT,managed INTEGER,file_size INTEGER,modified INTEGER,position REAL DEFAULT 0,watched INTEGER DEFAULT 0,keep INTEGER DEFAULT 0,deleted INTEGER DEFAULT 0,cleaning INTEGER DEFAULT 0)"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY,data BLOB NOT NULL)"),
@@ -93,8 +94,37 @@ bool Library::setFollowing(const QVariantMap &card, bool enabled) {
 QVariantList Library::following() const {
     return records(QStringLiteral("SELECT * FROM following ORDER BY rowid DESC"));
 }
+bool Library::isFollowing(int subject) const {
+    return !records(QStringLiteral("SELECT 1 FROM following WHERE id=?"), {subject}).isEmpty();
+}
+QVariantList Library::reservations(int subject) const {
+    if (subject > 0)
+        return records(QStringLiteral("SELECT subject AS id,episode,title,air_date FROM reservations WHERE subject=? ORDER BY episode"),
+                       {subject});
+    return records(QStringLiteral("SELECT subject AS id,title FROM reservations GROUP BY subject ORDER BY subject"));
+}
+bool Library::hasReservation(int subject, int episode) const {
+    return !records(QStringLiteral("SELECT 1 FROM reservations WHERE subject=? AND episode=?"), {subject, episode}).isEmpty();
+}
+bool Library::reserveEpisode(int subject, int episode, const QString &title, const QDate &airDate) {
+    if (subject <= 0 || episode <= 0) return false;
+    return execute(QStringLiteral(
+        "INSERT INTO reservations(subject,episode,title,air_date) "
+        "SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tasks WHERE subject=? AND episode=? AND state!='ready') "
+        "ON CONFLICT(subject,episode) DO NOTHING"),
+        {subject, episode, title, airDate.toString(Qt::ISODate), subject, episode});
+}
+bool Library::cancelReservation(int subject, int episode) {
+    return execute(QStringLiteral("DELETE FROM reservations WHERE subject=? AND episode=?"), {subject, episode});
+}
 QVariantList Library::pending() const {
     return records(QStringLiteral("SELECT * FROM tasks WHERE state!='ready' ORDER BY rowid"));
+}
+QVariantList Library::pendingFor(int subject) const {
+    return records(QStringLiteral("SELECT * FROM tasks WHERE subject=? AND state!='ready'"), {subject});
+}
+QVariantMap Library::taskFor(int subject, int episode) const {
+    return one(records(QStringLiteral("SELECT * FROM tasks WHERE subject=? AND episode=?"), {subject, episode}));
 }
 QVariantList Library::media() const {
     return records(QStringLiteral("SELECT * FROM media ORDER BY rowid DESC"));
@@ -114,8 +144,20 @@ bool Library::hasEpisode(int subject, int episode) const {
 bool Library::hasHash(const QString &hash) const {
     return !records(QStringLiteral("SELECT 1 FROM tasks WHERE hash=?"), {hash}).isEmpty();
 }
-bool Library::putTask(int subject, int episode, const QString &title, const QString &hash) {
-    return execute(QStringLiteral("INSERT INTO tasks VALUES (?,?,?,?, 'queued','')"), {subject, episode, title, hash});
+bool Library::putTask(int subject, int episode, const QString &title, const QString &hash, bool replaceReady) {
+    if (!db_.transaction()) return false;
+    bool canQueue = true;
+    if (replaceReady) {
+        const auto row = mediaOne(subject, episode);
+        canQueue = (row.value("deleted").toBool() || !QFileInfo(row.value("path").toString()).isFile()) &&
+                   execute(QStringLiteral("DELETE FROM tasks WHERE subject=? AND episode=? AND state='ready'"), {subject, episode});
+    }
+    const bool success = canQueue &&
+        execute(QStringLiteral("INSERT INTO tasks VALUES (?,?,?,?, 'queued','')"), {subject, episode, title, hash}) &&
+        cancelReservation(subject, episode);
+    if (success && db_.commit()) return true;
+    db_.rollback();
+    return false;
 }
 bool Library::setTaskState(const QString &hash, const QString &state, const QString &detail) {
     return execute(QStringLiteral("UPDATE tasks SET state=?,detail=? WHERE hash=?"), {state, detail, hash});
@@ -180,12 +222,6 @@ int Library::cleanup(const QString &root, int days, const QString &activeFile) {
         }
     }
     return count;
-}
-bool Library::redownload(int subject, int episode) {
-    auto row = mediaOne(subject, episode);
-    if (row.isEmpty() || (!row.value("deleted").toBool() && QFileInfo::exists(row.value("path").toString())))
-        return false;
-    return execute(QStringLiteral("DELETE FROM tasks WHERE subject=? AND episode=? AND state='ready'"), {subject, episode});
 }
 QVariantMap Library::options() const { return one(records(QStringLiteral("SELECT enabled,days FROM options WHERE id=1"))); }
 bool Library::setOptions(bool enabled, int days) {
