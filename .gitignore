@@ -9,3 +9,4 @@ CMakeUserPresets.json
 *.fastresume
 *.sqlite*
 *.log
+docs/session.md
