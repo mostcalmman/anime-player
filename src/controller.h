@@ -28,6 +28,7 @@ class Controller final : public QObject {
     Q_PROPERTY(QVariantList follows READ follows NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList media READ media NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList tasks READ tasks NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList reservations READ reservations NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList episodes READ episodes NOTIFY detailChanged)
     Q_PROPERTY(QVariantMap detail READ detail NOTIFY detailChanged)
     Q_PROPERTY(QString notice READ notice NOTIFY statusChanged)
@@ -60,6 +61,7 @@ public:
     QVariantList follows() const;
     QVariantList media() const;
     QVariantList tasks() const;
+    QVariantList reservations() const;
     QVariantList episodes() const;
     QVariantMap detail() const { return detail_; }
     QString notice() const { return notice_; }
@@ -75,7 +77,7 @@ public:
     bool keepTorrents() const;
     QString appVersion() const { return QStringLiteral(ANIMEPLAYER_VERSION); }
 
-    Q_INVOKABLE void showCalendar();
+    Q_INVOKABLE void showCalendar(bool manual = false);
     Q_INVOKABLE void search(const QString &keyword);
     Q_INVOKABLE void setDiscoveryMode(const QString &mode);
     Q_INVOKABLE void setSortMode(const QString &mode);
@@ -87,6 +89,7 @@ public:
     Q_INVOKABLE void cancel(const QString &hash);
     Q_INVOKABLE void requestEpisode(int episode);
     Q_INVOKABLE void cancelReservation(int episode);
+    Q_INVOKABLE void cancelSubjectReservation(int subject, int episode);
     Q_INVOKABLE void openLocal(const QUrl &url);
     Q_INVOKABLE void playPath(const QString &path);
     Q_INVOKABLE void markWatched(const QString &path, bool watched);
@@ -125,16 +128,19 @@ private:
     enum class DownloadReason { Subscription, Reservation, Manual };
     void setNotice(const QString &text);
     void notifyLibrary();
-    void requestCards(const QString &key, bool calendar, const QString &keyword = {});
+    void requestCards(const QString &key, bool calendar, const QString &keyword = {}, bool manual = false);
     void arrangeCards();
     void saveDiscoveryOptions();
     void prepareMetadata();
     void fetchMoreMetadata();
-    void refreshFeatured();
+    void refreshFeatured(bool manual = false);
     void localizeFeaturedCards();
     void updateEpisodes(int subject, EpisodeCallback callback);
+    EpisodeList episodesWithPlaceholders(int subject, EpisodeList listed, int announced) const;
     EpisodeList listedEpisodes() const;
-    void refreshDetailSource(int subject);
+    bool isCacheFresh(const QString &key, qint64 ttlSecs) const;
+    std::optional<SourceResult> cachedSource(int subject, int episode = 0) const;
+    void refreshDetailSource(int subject, bool silent = false);
     void checkNextDetailEpisode();
     void updateSource(int subject, int episode, SourceCallback callback);
     void startSource(const SourceKey &key);
@@ -143,7 +149,7 @@ private:
     void queueSource(const QVariantMap &card);
     void pollNext();
     void finishPoll(int subject);
-    void evaluate(const QVariantMap &card, const EpisodeList &known, const QList<Release> &releases);
+    void evaluate(const QVariantMap &card, const EpisodeList &known, const QList<Release> &releases, bool sourceTruncated);
     void fulfillReservations(const QVariantMap &card, const SourceResult &source);
     void checkReservation(const QVariantMap &card, int episode);
     void addCandidate(const QVariantMap &card, const Release &release, DownloadReason reason);

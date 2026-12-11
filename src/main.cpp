@@ -108,7 +108,7 @@ int main(int argc, char *argv[]) {
             };
             QObject::connect(&controller, &Controller::catalogChanged, &application, ready);
             if (needsFeatured) QObject::connect(&controller, &Controller::featuredChanged, &application, ready);
-            QTimer::singleShot(0, &controller, &Controller::showCalendar);
+            QTimer::singleShot(0, &controller, [&controller] { controller.showCalendar(false); });
         } else if (video.isEmpty()) {
             QObject::connect(window, &QQuickWindow::frameSwapped, &application, [&application] { application.exit(0); },
                              Qt::SingleShotConnection);

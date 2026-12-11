@@ -164,6 +164,9 @@ ApplicationWindow {
         case "star":
             body = "<path fill='" + c + "' d='M12 3.5L14.55 8.66L20.25 9.49L16.12 13.51L17.1 19.19L12 16.51L6.9 19.19L7.88 13.51L3.75 9.49L9.45 8.66Z'/>";
             break;
+        case "reserve":
+            body = "<circle cx='12' cy='12' r='8.5' fill='none' stroke='" + c + "' stroke-width='1.9'/><path fill='none' stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M12 7.5V12L15 14'/>";
+            break;
         default:
             return "";
         }
@@ -295,6 +298,25 @@ ApplicationWindow {
         app.openSubject(subject || { id: entry.subject, title: entry.title });
     }
 
+    function animeGroups(items) {
+        const groups = [];
+        const byKey = Object.create(null);
+        for (const item of (items || [])) {
+            const subjectId = Number(item.subject) || 0;
+            const key = subjectId > 0 ? ("s:" + subjectId) : ("p:" + (item.path || item.title || ""));
+            if (byKey[key] === undefined) {
+                byKey[key] = groups.length;
+                groups.push({
+                    subject: subjectId,
+                    title: item.title || "未命名",
+                    entries: []
+                });
+            }
+            groups[byKey[key]].entries.push(item);
+        }
+        return groups;
+    }
+
     function episodeNumber(number) {
         return String(number).padStart(2, "0");
     }
@@ -308,12 +330,14 @@ ApplicationWindow {
                 showNormal();
         }
         route = routeName;
+        if (routeName === "discover" && !searchActive && !smokeMode)
+            app.showCalendar(false);
     }
 
     function subject(data) {
         if (!data || !data.id)
             return;
-        if (route === "discover" || route === "following")
+        if (route === "discover" || route === "following" || route === "library" || route === "reservations")
             detailOrigin = route;
         app.openSubject(data);
         go("detail");
@@ -335,13 +359,13 @@ ApplicationWindow {
 
     function performSearch() {
         const term = searchField.text.trim();
-        go("discover");
         searchTerm = term;
         searchActive = term.length > 0;
+        go("discover");
         if (searchActive)
             app.search(term);
         else
-            app.showCalendar();
+            app.showCalendar(false);
         searchField.focus = false;
     }
 
@@ -349,7 +373,7 @@ ApplicationWindow {
         searchField.clear();
         searchTerm = "";
         searchActive = false;
-        app.showCalendar();
+        app.showCalendar(false);
     }
 
     function setFullscreenMode(enter) {
@@ -405,7 +429,7 @@ ApplicationWindow {
         case "cleaned":
             return "已清理";
         default:
-            return code || "暂无资源";
+            return code || "";
         }
     }
 
@@ -484,6 +508,23 @@ ApplicationWindow {
                 duration: 155
                 easing.type: Easing.OutCubic
             }
+        }
+    }
+
+    component FastWheel: WheelHandler {
+        required property ScrollView targetView
+        property real stepPx: 200
+        acceptedDevices: PointerDevice.Mouse
+        onWheel: function (event) {
+            const flick = targetView ? targetView.contentItem : null;
+            if (!flick || event.angleDelta.y === 0)
+                return;
+            const maxY = Math.max(0, flick.contentHeight - flick.height);
+            if (maxY <= 0)
+                return;
+            const delta = -(event.angleDelta.y / 120.0) * stepPx;
+            flick.contentY = Math.max(0, Math.min(maxY, flick.contentY + delta));
+            event.accepted = true;
         }
     }
 
@@ -641,25 +682,30 @@ ApplicationWindow {
         font.bold: primary
         opacity: enabled ? 1 : 0.42
         Behavior on opacity { NumberAnimation { duration: 130 } }
-        contentItem: Row {
-            spacing: control.iconName.length > 0 && control.text.length > 0 ? 6 : 0
-            anchors.centerIn: parent
-            VectorIcon {
-                visible: control.iconName.length > 0
-                anchors.verticalCenter: parent.verticalCenter
-                name: control.iconName
-                tint: control.primary ? shell.paletteOnAccent : shell.paletteText
-                iconSize: control.iconSize
-            }
-            Text {
-                visible: control.text.length > 0
-                anchors.verticalCenter: parent.verticalCenter
-                text: control.text
-                color: control.primary ? shell.paletteOnAccent : shell.paletteText
-                font: control.font
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
+        contentItem: Item {
+            implicitWidth: actionContentRow.implicitWidth
+            implicitHeight: actionContentRow.implicitHeight
+            Row {
+                id: actionContentRow
+                spacing: control.iconName.length > 0 && control.text.length > 0 ? 6 : 0
+                anchors.centerIn: parent
+                VectorIcon {
+                    visible: control.iconName.length > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: control.iconName
+                    tint: control.primary ? shell.paletteOnAccent : shell.paletteText
+                    iconSize: control.iconSize
+                }
+                Text {
+                    visible: control.text.length > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: control.text
+                    color: control.primary ? shell.paletteOnAccent : shell.paletteText
+                    font: control.font
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                }
             }
         }
         background: Rectangle {
@@ -1349,6 +1395,12 @@ ApplicationWindow {
                         iconName: "downloads"
                         routeName: "downloads"
                     }
+                    NavigationItem {
+                        Layout.fillWidth: true
+                        text: "预约"
+                        iconName: "reserve"
+                        routeName: "reservations"
+                    }
                     Item {
                         Layout.fillHeight: true
                     }
@@ -1498,6 +1550,7 @@ ApplicationWindow {
                             contentWidth: availableWidth
                             contentHeight: browseColumn.implicitHeight
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            FastWheel { targetView: browseScroll; stepPx: 220 }
                             readonly property real viewportTop: contentItem ? contentItem.contentY || 0 : 0
                             readonly property real shelfWidth: Math.max(260, availableWidth - 60)
                             readonly property var followed: browsePane.visible && shell.route === "following" ? app.follows : []
@@ -1540,7 +1593,7 @@ ApplicationWindow {
                                             if (shell.route === "following")
                                                 app.refresh();
                                             else
-                                                app.showCalendar();
+                                                app.showCalendar(true);
                                         }
                                     }
                                 }
@@ -1969,6 +2022,7 @@ ApplicationWindow {
                             contentWidth: availableWidth
                             contentHeight: detailColumn.implicitHeight
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            FastWheel { targetView: detailsScroll; stepPx: 185 }
 
                             ColumnLayout {
                                 id: detailColumn
@@ -2107,9 +2161,10 @@ ApplicationWindow {
                                                 textFormat: Text.PlainText
                                             }
                                             Caption {
-                                                Layout.maximumWidth: 155
+                                                objectName: "episodeState-" + episodeRow.modelData.number
+                                                Layout.maximumWidth: 230
                                                 text: episodeRow.stateText
-                                                visible: text !== episodeRow.actionLabel
+                                                visible: text.length > 0 && text !== episodeRow.actionLabel
                                                 color: episodeRow.episodePath ? shell.paletteSuccess : shell.paletteMuted
                                             }
                                             Action {
@@ -2142,13 +2197,17 @@ ApplicationWindow {
 
                     RoutePane {
                         id: collectionPane
-                        active: shell.route === "library" || shell.route === "downloads"
+                        active: shell.route === "library" || shell.route === "downloads" || shell.route === "reservations"
                         property string lastSubRoute: "library"
+                        readonly property bool groupedMode: shell.route === "library" || shell.route === "reservations"
+                        readonly property var groupedEntries: !visible || !groupedMode ? []
+                            : shell.animeGroups(shell.route === "library" ? app.media : app.reservations)
+                        readonly property var taskEntries: !visible || shell.route !== "downloads" ? [] : (app.tasks || [])
 
                         Connections {
                             target: shell
                             function onRouteChanged() {
-                                if (shell.route === "library" || shell.route === "downloads") {
+                                if (shell.route === "library" || shell.route === "downloads" || shell.route === "reservations") {
                                     if (!smokeMode && collectionPane.visible && collectionPane.lastSubRoute !== shell.route)
                                         collectionTabPulse.restart();
                                     collectionPane.lastSubRoute = shell.route;
@@ -2173,11 +2232,12 @@ ApplicationWindow {
                             contentWidth: availableWidth
                             contentHeight: collectionColumn.implicitHeight
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            FastWheel { targetView: collectionScroll; stepPx: 185 }
 
                             ColumnLayout {
                                 id: collectionColumn
                                 width: collectionScroll.availableWidth
-                                spacing: 10
+                                spacing: 12
                                 Item {
                                     Layout.preferredHeight: 17
                                 }
@@ -2186,16 +2246,16 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     Layout.leftMargin: 30
                                     Layout.rightMargin: 30
-                                    Layout.bottomMargin: 6
+                                    Layout.bottomMargin: 4
                                     Label {
                                         Layout.fillWidth: true
-                                        text: shell.route === "library" ? "本地片库" : "下载"
+                                        text: shell.route === "library" ? "本地片库" : shell.route === "reservations" ? "预约" : "下载"
                                         color: shell.paletteText
                                         font.pixelSize: 26
                                         font.bold: true
                                     }
                                     Action {
-                                        visible: shell.route === "downloads"
+                                        visible: shell.route === "downloads" || shell.route === "reservations"
                                         text: "检查更新"
                                         iconName: "refresh"
                                         iconSize: 14
@@ -2207,26 +2267,213 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     Layout.leftMargin: 30
                                     Layout.rightMargin: 30
-                                    visible: collectionEntries.count === 0
-                                    heading: shell.route === "library" ? "片库为空" : "暂无下载任务"
-                                    iconName: shell.route === "library" ? "library" : "downloads"
-                                    message: shell.route === "library" ? "在发现页追番或下载分集后将自动入库。" : "符合选种条件的新集会自动加入这里。"
+                                    visible: collectionPane.groupedMode
+                                        ? collectionPane.groupedEntries.length === 0
+                                        : collectionPane.taskEntries.length === 0
+                                    heading: shell.route === "library" ? "片库为空" : shell.route === "reservations" ? "暂无预约分集" : "暂无下载任务"
+                                    iconName: shell.route === "library" ? "library" : shell.route === "reservations" ? "reserve" : "downloads"
+                                    message: shell.route === "library"
+                                        ? "在发现页追番或下载分集后将自动入库。"
+                                        : shell.route === "reservations"
+                                            ? "在番剧详情预约尚未出资源的集数，或追番后自动预约后续集数。"
+                                            : "符合选种条件的新集会自动加入这里。"
                                 }
 
+                                // Grouped anime cards for 本地片库 & 预约 (ordered A2, A1, B1 by latest activity)
                                 Repeater {
-                                    id: collectionEntries
-                                    model: !collectionPane.visible ? [] : shell.route === "library" ? app.media : app.tasks
+                                    id: groupedCollectionRepeater
+                                    model: collectionPane.groupedEntries
+                                    delegate: Rectangle {
+                                        id: animeGroupCard
+                                        required property var modelData
+                                        required property int index
+                                        objectName: (shell.route === "reservations" ? "reservationGroup-" : "libraryGroup-") + animeGroupCard.index
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 30
+                                        Layout.rightMargin: 30
+                                        implicitHeight: groupInnerColumn.implicitHeight + 20
+                                        radius: 11
+                                        color: shell.paletteSidebar
+                                        border.color: shell.paletteStroke
+                                        border.width: 1
+
+                                        ColumnLayout {
+                                            id: groupInnerColumn
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.top: parent.top
+                                            anchors.margins: 10
+                                            spacing: 6
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Layout.leftMargin: 4
+                                                Layout.rightMargin: 4
+                                                spacing: 10
+
+                                                Rectangle {
+                                                    Layout.preferredWidth: 32
+                                                    Layout.preferredHeight: 32
+                                                    radius: 8
+                                                    color: shell.paletteSelected
+                                                    VectorIcon {
+                                                        anchors.centerIn: parent
+                                                        name: shell.route === "reservations" ? "reserve" : "library"
+                                                        tint: shell.paletteAccent
+                                                        iconSize: 16
+                                                    }
+                                                }
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: animeGroupCard.modelData.title || "未命名"
+                                                    textFormat: Text.PlainText
+                                                    color: shell.paletteText
+                                                    font.pixelSize: 15
+                                                    font.bold: true
+                                                    elide: Text.ElideRight
+                                                }
+
+                                                Rectangle {
+                                                    implicitWidth: countBadgeText.implicitWidth + 14
+                                                    implicitHeight: 22
+                                                    radius: 11
+                                                    color: shell.palettePanel
+                                                    Caption {
+                                                        id: countBadgeText
+                                                        anchors.centerIn: parent
+                                                        text: animeGroupCard.modelData.entries.length + " 集"
+                                                        font.pixelSize: 11
+                                                    }
+                                                }
+
+                                                Action {
+                                                    visible: Number(animeGroupCard.modelData.subject) > 0
+                                                    text: "查看详情"
+                                                    implicitHeight: 30
+                                                    leftPadding: 10
+                                                    rightPadding: 10
+                                                    font.pixelSize: 12
+                                                    quiet: true
+                                                    onClicked: shell.subject({
+                                                        id: animeGroupCard.modelData.subject,
+                                                        title: animeGroupCard.modelData.title
+                                                    })
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                implicitHeight: 1
+                                                color: shell.paletteStroke
+                                            }
+
+                                            Repeater {
+                                                model: animeGroupCard.modelData.entries
+                                                delegate: Rectangle {
+                                                    id: groupedRow
+                                                    required property var modelData
+                                                    readonly property bool isLibrary: shell.route === "library"
+                                                    readonly property bool canPlay: isLibrary && !!modelData.path && !modelData.deleted && modelData.available !== false
+                                                    objectName: (isLibrary ? "libraryItem-" : "reservationItem-")
+                                                        + (modelData.subject || 0) + "-" + (modelData.episode || 0)
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: 52
+                                                    radius: 8
+                                                    color: groupedRowHover.hovered ? shell.paletteRaised : "transparent"
+                                                    Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+
+                                                    HoverHandler { id: groupedRowHover }
+
+                                                    RowLayout {
+                                                        anchors.fill: parent
+                                                        anchors.leftMargin: 10
+                                                        anchors.rightMargin: 8
+                                                        spacing: 10
+
+                                                        Label {
+                                                            Layout.preferredWidth: 74
+                                                            text: Number(groupedRow.modelData.episode) > 0
+                                                                ? "第 " + groupedRow.modelData.episode + " 集"
+                                                                : "本地视频"
+                                                            color: shell.paletteText
+                                                            font.pixelSize: 13
+                                                            font.bold: true
+                                                        }
+
+                                                        Caption {
+                                                            Layout.fillWidth: true
+                                                            text: {
+                                                                const item = groupedRow.modelData;
+                                                                if (groupedRow.isLibrary) {
+                                                                    return item.deleted ? "已清理"
+                                                                        : !groupedRow.canPlay ? "文件缺失"
+                                                                        : item.watched ? "已看"
+                                                                        : "可播放";
+                                                                }
+                                                                const epTitle = item.episode_title || "";
+                                                                const air = item.air_date || "";
+                                                                if (epTitle && air) return epTitle + "  ·  " + air + " 更新";
+                                                                if (epTitle) return epTitle;
+                                                                if (air) return air + " 更新";
+                                                                return "等待中文字幕资源";
+                                                            }
+                                                            textFormat: Text.PlainText
+                                                            color: groupedRow.isLibrary && groupedRow.canPlay && !groupedRow.modelData.watched
+                                                                ? shell.paletteSuccess : shell.paletteMuted
+                                                        }
+
+                                                        Action {
+                                                            visible: groupedRow.isLibrary && groupedRow.canPlay
+                                                            text: groupedRow.modelData.watched ? "标为未看" : "标为已看"
+                                                            implicitHeight: 32
+                                                            quiet: true
+                                                            onClicked: app.markWatched(groupedRow.modelData.path, !groupedRow.modelData.watched)
+                                                        }
+                                                        Action {
+                                                            visible: groupedRow.isLibrary && groupedRow.canPlay && !!groupedRow.modelData.managed
+                                                            text: groupedRow.modelData.keep ? "取消保留" : "保留"
+                                                            implicitHeight: 32
+                                                            quiet: true
+                                                            onClicked: app.keepEpisode(groupedRow.modelData.path, !groupedRow.modelData.keep)
+                                                        }
+                                                        Action {
+                                                            visible: groupedRow.isLibrary && groupedRow.canPlay
+                                                            text: "播放"
+                                                            iconName: "play"
+                                                            iconSize: 13
+                                                            implicitHeight: 32
+                                                            primary: true
+                                                            onClicked: shell.openVideo(groupedRow.modelData.path)
+                                                        }
+                                                        Action {
+                                                            objectName: "cancelReservation-" + (groupedRow.modelData.subject || 0) + "-" + (groupedRow.modelData.episode || 0)
+                                                            visible: !groupedRow.isLibrary
+                                                            text: "取消预约"
+                                                            implicitHeight: 32
+                                                            quiet: true
+                                                            onClicked: app.cancelSubjectReservation(groupedRow.modelData.subject, groupedRow.modelData.episode)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Download tasks list
+                                Repeater {
+                                    id: downloadTaskRepeater
+                                    model: collectionPane.taskEntries
                                     delegate: Rectangle {
                                         id: collectionCard
                                         required property var modelData
-                                        readonly property bool isLibrary: shell.route === "library"
-                                        readonly property bool canPlay: isLibrary && !!modelData.path && !modelData.deleted && modelData.available !== false
                                         readonly property bool failed: modelData.state === "failed" || modelData.state === "canceled" || modelData.state === "cancelled" || modelData.state === "error"
                                         readonly property bool transferable: modelData.state === "running" || modelData.state === "downloading" || modelData.state === "active" || modelData.state === "queued" || modelData.state === "waiting"
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 30
                                         Layout.rightMargin: 30
-                                        implicitHeight: isLibrary ? 74 : 90
+                                        implicitHeight: 90
                                         color: colCardHover.hovered ? shell.paletteRaised : shell.paletteSidebar
                                         radius: 10
                                         border.color: colCardHover.hovered ? shell.paletteAccent : shell.paletteStroke
@@ -2248,7 +2495,7 @@ ApplicationWindow {
                                                 color: shell.paletteSelected
                                                 VectorIcon {
                                                     anchors.centerIn: parent
-                                                    name: collectionCard.isLibrary ? "play" : "downloads"
+                                                    name: "downloads"
                                                     tint: shell.paletteAccent
                                                     iconSize: 18
                                                 }
@@ -2272,16 +2519,14 @@ ApplicationWindow {
                                                     text: {
                                                         const item = collectionCard.modelData;
                                                         const episode = Number(item.episode) > 0 ? "第 " + item.episode + " 集  ·  " : "";
-                                                        if (!collectionCard.isLibrary)
-                                                            return episode + shell.stateLabel(item.state) + (item.detail ? "  ·  " + item.detail : "");
-                                                        return episode + (item.deleted ? "已清理" : !collectionCard.canPlay ? "文件缺失" : item.watched ? "已看" : "可播放");
+                                                        return episode + shell.stateLabel(item.state) + (item.detail ? "  ·  " + item.detail : "");
                                                     }
-                                                    color: collectionCard.failed && !collectionCard.isLibrary ? shell.paletteWarning : shell.paletteMuted
+                                                    color: collectionCard.failed ? shell.paletteWarning : shell.paletteMuted
                                                 }
                                                 Rectangle {
                                                     Layout.fillWidth: true
                                                     Layout.preferredHeight: 4
-                                                    visible: !collectionCard.isLibrary && collectionCard.transferable
+                                                    visible: collectionCard.transferable
                                                     color: shell.paletteTrack
                                                     radius: 2
                                                     Rectangle {
@@ -2295,32 +2540,12 @@ ApplicationWindow {
                                             }
 
                                             Action {
-                                                visible: collectionCard.isLibrary && collectionCard.canPlay
-                                                text: collectionCard.modelData.watched ? "标为未看" : "标为已看"
-                                                quiet: true
-                                                onClicked: app.markWatched(collectionCard.modelData.path, !collectionCard.modelData.watched)
-                                            }
-                                            Action {
-                                                visible: collectionCard.isLibrary && collectionCard.canPlay && !!collectionCard.modelData.managed
-                                                text: collectionCard.modelData.keep ? "取消保留" : "保留"
-                                                quiet: true
-                                                onClicked: app.keepEpisode(collectionCard.modelData.path, !collectionCard.modelData.keep)
-                                            }
-                                            Action {
-                                                visible: collectionCard.isLibrary && collectionCard.canPlay
-                                                text: "播放"
-                                                iconName: "play"
-                                                iconSize: 13
-                                                primary: true
-                                                onClicked: shell.openVideo(collectionCard.modelData.path)
-                                            }
-                                            Action {
-                                                visible: !collectionCard.isLibrary && collectionCard.failed
+                                                visible: collectionCard.failed
                                                 text: "重试"
                                                 onClicked: app.retry(collectionCard.modelData.hash)
                                             }
                                             Action {
-                                                visible: !collectionCard.isLibrary && collectionCard.transferable
+                                                visible: collectionCard.transferable
                                                 text: "取消"
                                                 quiet: true
                                                 onClicked: app.cancel(collectionCard.modelData.hash)
@@ -2346,6 +2571,7 @@ ApplicationWindow {
                             contentWidth: availableWidth
                             contentHeight: settingsColumn.implicitHeight
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            FastWheel { targetView: settingsScroll; stepPx: 185 }
 
                             ColumnLayout {
                                 id: settingsColumn
@@ -2690,6 +2916,17 @@ ApplicationWindow {
                                           ? (playing.hasEpisodeContext ? app.detail.title : playing.currentEntry.title)
                                             + " " + shell.episodeNumber(playing.currentEntry.episode)
                                           : shell.nativePath(playback.mediaPath) || "播放"
+                                }
+                                Action {
+                                    objectName: "playerMarkWatched"
+                                    visible: !!playing.currentEntry && !!playing.currentEntry.path && !playing.currentEntry.deleted
+                                    text: playing.currentEntry && playing.currentEntry.watched ? "已看" : "标为已看"
+                                    iconName: "check"
+                                    iconSize: 14
+                                    primary: !!(playing.currentEntry && playing.currentEntry.watched)
+                                    quiet: !(playing.currentEntry && playing.currentEntry.watched)
+                                    Accessible.name: playing.currentEntry && playing.currentEntry.watched ? "标为未看" : "标为已看"
+                                    onClicked: app.markWatched(playing.currentEntry.path, !(playing.currentEntry && playing.currentEntry.watched))
                                 }
                             }
 

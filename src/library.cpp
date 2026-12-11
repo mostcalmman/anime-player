@@ -5,13 +5,63 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QSqlError>
 #include <QSqlRecord>
 #include <QUuid>
+#include <algorithm>
+#include <atomic>
 #include <tuple>
 
 namespace {
 qint64 now() { return QDateTime::currentSecsSinceEpoch(); }
+
+qint64 nowMs() {
+    static std::atomic<qint64> last{0};
+    qint64 current = QDateTime::currentMSecsSinceEpoch();
+    qint64 prev = last.load(std::memory_order_relaxed);
+    while (true) {
+        const qint64 next = current > prev ? current : prev + 1;
+        if (last.compare_exchange_weak(prev, next, std::memory_order_relaxed)) return next;
+    }
+}
+
+QVariantList sortGroupedByRecency(QVariantList rows, const QString &stampKey) {
+    struct Meta {
+        QString group;
+        std::pair<qint64, qint64> recency;
+        int episode = 0;
+    };
+    QHash<QString, std::pair<qint64, qint64>> groupMax;
+    QList<std::pair<QVariantMap, Meta>> items;
+    items.reserve(rows.size());
+    for (const auto &entry : rows) {
+        auto map = entry.toMap();
+        const int subject = map.value(QStringLiteral("subject")).toInt();
+        const QString group = subject > 0
+            ? QStringLiteral("s:%1").arg(subject)
+            : QStringLiteral("p:%1").arg(map.value(QStringLiteral("path")).toString());
+        const qint64 stamp = map.value(stampKey).toLongLong();
+        const qint64 rowid = map.value(QStringLiteral("sort_rowid")).toLongLong();
+        const std::pair<qint64, qint64> recency{stamp, rowid};
+        map.remove(QStringLiteral("sort_rowid"));
+        auto it = groupMax.find(group);
+        if (it == groupMax.end() || recency > *it) groupMax.insert(group, recency);
+        items.append({std::move(map), {group, recency, map.value(QStringLiteral("episode")).toInt()}});
+    }
+    std::stable_sort(items.begin(), items.end(), [&groupMax](const auto &a, const auto &b) {
+        const auto &ga = groupMax.value(a.second.group);
+        const auto &gb = groupMax.value(b.second.group);
+        if (ga != gb) return ga > gb;
+        if (a.second.group != b.second.group) return a.second.group < b.second.group;
+        if (a.second.recency != b.second.recency) return a.second.recency > b.second.recency;
+        return a.second.episode > b.second.episode;
+    });
+    QVariantList sorted;
+    sorted.reserve(items.size());
+    for (auto &item : items) sorted.append(std::move(item.first));
+    return sorted;
+}
 
 QVariantMap one(const QVariantList &rows) {
     return rows.isEmpty() ? QVariantMap{} : rows.first().toMap();
@@ -63,6 +113,9 @@ Library::Library(const QString &path)
         std::tuple{QStringLiteral("tasks"), QStringLiteral("destination"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
         std::tuple{QStringLiteral("tasks"), QStringLiteral("seed_folder"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
         std::tuple{QStringLiteral("media"), QStringLiteral("managed_root"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
+        std::tuple{QStringLiteral("media"), QStringLiteral("added"), QStringLiteral("INTEGER NOT NULL DEFAULT 0")},
+        std::tuple{QStringLiteral("reservations"), QStringLiteral("created"), QStringLiteral("INTEGER NOT NULL DEFAULT 0")},
+        std::tuple{QStringLiteral("reservations"), QStringLiteral("episode_title"), QStringLiteral("TEXT NOT NULL DEFAULT ''")},
         std::tuple{QStringLiteral("cache"), QStringLiteral("updated"), QStringLiteral("INTEGER NOT NULL DEFAULT 0")}
     }) {
         if (!error_.isEmpty()) break;
@@ -85,7 +138,12 @@ Library::~Library() {
 QSqlQuery Library::query(const QString &statement, const QVariantList &values) const {
     QSqlQuery result(db_);
     result.prepare(statement);
-    for (const auto &value : values) result.addBindValue(value.isNull() ? QVariant(QStringLiteral("")) : value);
+    for (const auto &value : values) {
+        if (value.isNull() || (value.typeId() == QMetaType::QString && value.toString().isNull()))
+            result.addBindValue(QVariant(QStringLiteral("")));
+        else
+            result.addBindValue(value);
+    }
     result.exec();
     return result;
 }
@@ -141,20 +199,26 @@ bool Library::isFollowing(int subject) const {
 }
 QVariantList Library::reservations(int subject) const {
     if (subject > 0)
-        return records(QStringLiteral("SELECT subject AS id,episode,title,air_date FROM reservations WHERE subject=? ORDER BY episode"),
+        return records(QStringLiteral("SELECT subject AS id,episode,title,episode_title,air_date,created FROM reservations WHERE subject=? ORDER BY episode"),
                        {subject});
     return records(QStringLiteral("SELECT subject AS id,title FROM reservations GROUP BY subject ORDER BY subject"));
+}
+QVariantList Library::allReservations() const {
+    return sortGroupedByRecency(
+        records(QStringLiteral("SELECT rowid AS sort_rowid,subject,episode,title,episode_title,air_date,created FROM reservations")),
+        QStringLiteral("created"));
 }
 bool Library::hasReservation(int subject, int episode) const {
     return !records(QStringLiteral("SELECT 1 FROM reservations WHERE subject=? AND episode=?"), {subject, episode}).isEmpty();
 }
-bool Library::reserveEpisode(int subject, int episode, const QString &title, const QDate &airDate) {
+bool Library::reserveEpisode(int subject, int episode, const QString &title, const QDate &airDate,
+                             const QString &episodeTitle) {
     if (subject <= 0 || episode <= 0) return false;
     return execute(QStringLiteral(
-        "INSERT INTO reservations(subject,episode,title,air_date) "
-        "SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tasks WHERE subject=? AND episode=? AND state!='ready') "
+        "INSERT INTO reservations(subject,episode,title,air_date,created,episode_title) "
+        "SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tasks WHERE subject=? AND episode=? AND state!='ready') "
         "ON CONFLICT(subject,episode) DO NOTHING"),
-        {subject, episode, title, airDate.toString(Qt::ISODate), subject, episode});
+        {subject, episode, title, airDate.toString(Qt::ISODate), nowMs(), episodeTitle, subject, episode});
 }
 bool Library::cancelReservation(int subject, int episode) {
     return execute(QStringLiteral("DELETE FROM reservations WHERE subject=? AND episode=?"), {subject, episode});
@@ -172,7 +236,9 @@ QVariantMap Library::taskByHash(const QString &hash) const {
     return one(records(QStringLiteral("SELECT * FROM tasks WHERE hash=?"), {hash}));
 }
 QVariantList Library::media() const {
-    return records(QStringLiteral("SELECT * FROM media ORDER BY rowid DESC"));
+    return sortGroupedByRecency(
+        records(QStringLiteral("SELECT rowid AS sort_rowid,* FROM media")),
+        QStringLiteral("added"));
 }
 QVariantList Library::mediaFor(int subject) const {
     return records(QStringLiteral("SELECT * FROM media WHERE subject=? ORDER BY episode DESC"), {subject});
@@ -218,11 +284,11 @@ bool Library::imported(const QString &hash, const QString &path) {
     const QFileInfo file(path);
     if (task.isEmpty() || !file.isFile() || !db_.transaction()) return false;
     const bool success = execute(QStringLiteral(
-        "INSERT INTO media(path,subject,episode,title,managed,file_size,modified,managed_root) VALUES(?,?,?,?,1,?,?,?) "
+        "INSERT INTO media(path,subject,episode,title,managed,file_size,modified,managed_root,added) VALUES(?,?,?,?,1,?,?,?,?) "
         "ON CONFLICT(path) DO UPDATE SET deleted=0,cleaning=0,file_size=excluded.file_size,"
-        "modified=excluded.modified,managed_root=excluded.managed_root"),
+        "modified=excluded.modified,managed_root=excluded.managed_root,added=excluded.added"),
         {encodePath(file.canonicalFilePath()), task.value("subject"), task.value("episode"), task.value("title"),
-         file.size(), file.lastModified().toMSecsSinceEpoch(), encodePath(task.value("destination").toString())}) &&
+         file.size(), file.lastModified().toMSecsSinceEpoch(), encodePath(task.value("destination").toString()), nowMs()}) &&
         setTaskState(hash, QStringLiteral("ready"));
     if (success && db_.commit()) return true;
     db_.rollback();
@@ -232,8 +298,8 @@ bool Library::addExternal(const QString &path) {
     const QFileInfo file(path);
     if (!file.isFile()) return false;
     return execute(QStringLiteral(
-        "INSERT OR IGNORE INTO media(path,subject,episode,title,managed,file_size,modified) VALUES(?,0,0,?,0,?,?)"),
-        {encodePath(file.canonicalFilePath()), file.completeBaseName(), file.size(), file.lastModified().toMSecsSinceEpoch()});
+        "INSERT OR IGNORE INTO media(path,subject,episode,title,managed,file_size,modified,added) VALUES(?,0,0,?,0,?,?,?)"),
+        {encodePath(file.canonicalFilePath()), file.completeBaseName(), file.size(), file.lastModified().toMSecsSinceEpoch(), nowMs()});
 }
 bool Library::setProgress(const QString &path, double position) {
     const auto absolute = canonicalFile(path);
@@ -308,7 +374,7 @@ QString Library::seriesFolder(int subject, const QString &suggested) {
 }
 namespace {
 const auto cacheEntries = QStringLiteral("(key='calendar' OR key='featured:anime' OR key LIKE 'subject:%' "
-                                         "OR key LIKE 'episodes:%' OR key LIKE 'search:%')");
+                                         "OR key LIKE 'episodes:%' OR key LIKE 'search:%' OR key LIKE 'feed:%')");
 }
 qint64 Library::cacheBytes() const {
     return one(records(QStringLiteral("SELECT COALESCE(SUM(length(data)),0) AS total FROM cache WHERE ") + cacheEntries))
@@ -321,6 +387,9 @@ void Library::cleanCache(int days) {
 }
 QByteArray Library::cached(const QString &key) const {
     return one(records(QStringLiteral("SELECT data FROM cache WHERE key=?"), {key})).value("data").toByteArray();
+}
+qint64 Library::cacheUpdated(const QString &key) const {
+    return one(records(QStringLiteral("SELECT updated FROM cache WHERE key=?"), {key})).value("updated").toLongLong();
 }
 void Library::cache(const QString &key, const QByteArray &data) {
     execute(QStringLiteral("INSERT OR REPLACE INTO cache(key,data,updated) VALUES(?,?,?)"), {key, data, now()});

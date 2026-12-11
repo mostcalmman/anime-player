@@ -134,6 +134,65 @@ bool portableStorageTests() {
                       reopened.storageOptions().value("media_directory").toString() == QDir(renamed).filePath(QStringLiteral("media")),
                       "Resolve portable task, media, and settings after renaming the outer directory");
 }
+
+bool groupedOrderingAndFeedCacheTests() {
+    QTemporaryDir scratch;
+    const auto mediaDir = scratch.filePath(QStringLiteral("media"));
+    if (!QDir().mkpath(mediaDir)) return false;
+    const auto fileA1 = QDir(mediaDir).filePath(QStringLiteral("a1.mp4"));
+    const auto fileB1 = QDir(mediaDir).filePath(QStringLiteral("b1.mp4"));
+    const auto fileA2 = QDir(mediaDir).filePath(QStringLiteral("a2.mp4"));
+    if (!writeVideo(fileA1) || !writeVideo(fileB1) || !writeVideo(fileA2)) return false;
+
+    Library db(scratch.filePath(QStringLiteral("library.sqlite")));
+    bool success = assertThat(db.error().isEmpty(), "Open fresh library for ordering tests");
+
+    // Reservations ordering: A1, B1 -> [B1, A1]; then A2 -> [A2, A1, B1]
+    success &= assertThat(db.reserveEpisode(100, 1, QStringLiteral("Show A"), QDate(2026, 12, 18), QStringLiteral("Ep A1")) &&
+                          db.reserveEpisode(200, 1, QStringLiteral("Show B"), QDate(2026, 12, 19), QStringLiteral("Ep B1")),
+                          "Insert initial reservations");
+    auto resList = db.allReservations();
+    success &= assertThat(resList.size() == 2 &&
+                          resList[0].toMap().value("subject").toInt() == 200 &&
+                          resList[1].toMap().value("subject").toInt() == 100,
+                          "Initial reservation order puts latest show B above A");
+    success &= assertThat(db.reserveEpisode(100, 2, QStringLiteral("Show A"), QDate(2026, 12, 25), QStringLiteral("Ep A2")),
+                          "Insert second reservation for Show A");
+    resList = db.allReservations();
+    success &= assertThat(resList.size() == 3 &&
+                          resList[0].toMap().value("subject").toInt() == 100 && resList[0].toMap().value("episode").toInt() == 2 &&
+                          resList[0].toMap().value("episode_title").toString() == QStringLiteral("Ep A2") &&
+                          resList[1].toMap().value("subject").toInt() == 100 && resList[1].toMap().value("episode").toInt() == 1 &&
+                          resList[2].toMap().value("subject").toInt() == 200 && resList[2].toMap().value("episode").toInt() == 1,
+                          "Reserving A2 promotes all of Show A above B in A2, A1, B1 order");
+
+    // Media ordering: A1, B1 -> [B1, A1]; then A2 -> [A2, A1, B1]
+    success &= assertThat(db.putTask(100, 1, QStringLiteral("Show A"), QStringLiteral("ha1")) && db.imported("ha1", fileA1) &&
+                          db.putTask(200, 1, QStringLiteral("Show B"), QStringLiteral("hb1")) && db.imported("hb1", fileB1),
+                          "Import initial A1 and B1");
+    auto mediaList = db.media();
+    success &= assertThat(mediaList.size() == 2 &&
+                          mediaList[0].toMap().value("subject").toInt() == 200 &&
+                          mediaList[1].toMap().value("subject").toInt() == 100,
+                          "Initial media order puts B1 above A1");
+    success &= assertThat(db.putTask(100, 2, QStringLiteral("Show A"), QStringLiteral("ha2")) && db.imported("ha2", fileA2),
+                          "Import A2");
+    mediaList = db.media();
+    success &= assertThat(mediaList.size() == 3 &&
+                          mediaList[0].toMap().value("subject").toInt() == 100 && mediaList[0].toMap().value("episode").toInt() == 2 &&
+                          mediaList[1].toMap().value("subject").toInt() == 100 && mediaList[1].toMap().value("episode").toInt() == 1 &&
+                          mediaList[2].toMap().value("subject").toInt() == 200 && mediaList[2].toMap().value("episode").toInt() == 1,
+                          "Importing A2 promotes Show A above Show B in A2, A1, B1 order");
+
+    // Feed cache timestamp & cleanup
+    db.cache(QStringLiteral("feed:100"), QByteArray("<rss/>"));
+    success &= assertThat(db.cacheUpdated(QStringLiteral("feed:100")) > 0 && db.cacheBytes() == 6,
+                          "Feed cache stores timestamp and counts toward cacheBytes");
+    db.cleanCache(0);
+    success &= assertThat(db.cached(QStringLiteral("feed:100")).isEmpty() && db.cacheUpdated(QStringLiteral("feed:100")) == 0,
+                          "Feed cache is cleared by cleanCache(0)");
+    return success;
+}
 }
 
 int main(int argc, char **argv) {
@@ -141,5 +200,6 @@ int main(int argc, char **argv) {
     const bool feed = feedTests();
     const bool library = libraryTests();
     const bool portable = portableStorageTests();
-    return feed && library && portable ? 0 : 1;
+    const bool grouped = groupedOrderingAndFeedCacheTests();
+    return feed && library && portable && grouped ? 0 : 1;
 }

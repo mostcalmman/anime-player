@@ -15,8 +15,10 @@ public:
     QVariantList following() const;
     bool isFollowing(int subject) const;
     QVariantList reservations(int subject = 0) const;
+    QVariantList allReservations() const;
     bool hasReservation(int subject, int episode) const;
-    bool reserveEpisode(int subject, int episode, const QString &title, const QDate &airDate);
+    bool reserveEpisode(int subject, int episode, const QString &title, const QDate &airDate,
+                        const QString &episodeTitle = {});
     bool cancelReservation(int subject, int episode);
     QVariantList pending() const;
     QVariantList pendingFor(int subject) const;
@@ -48,6 +50,7 @@ public:
     qint64 cacheBytes() const;
     void cleanCache(int days);
     QByteArray cached(const QString &key) const;
+    qint64 cacheUpdated(const QString &key) const;
     void cache(const QString &key, const QByteArray &data);
 private:
     QSqlQuery query(const QString &statement, const QVariantList &values = {}) const;
