@@ -180,8 +180,6 @@ bool Controller::suspendWindow() {
 }
 void Controller::revealWindow() {
     if (window_) {
-        const bool hidden = !window_->isVisible();
-        if (hidden) window_->setOpacity(0.0);
         window_->show();
         window_->raise();
         window_->requestActivate();

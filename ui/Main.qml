@@ -16,7 +16,6 @@ ApplicationWindow {
     minimumWidth: 880
     minimumHeight: 620
     visible: true
-    opacity: smokeMode ? 1 : 0
     color: paletteCanvas
     title: "Anime Player"
 
@@ -69,10 +68,8 @@ ApplicationWindow {
     property bool showDanmaku: true
     property real danmakuOffset: 0
     property bool filtersOpen: false
-    property bool windowClosingToTray: false
-    property bool windowQuitting: false
-    property bool targetFullscreen: false
-    property string pendingRouteAfterFullscreen: ""
+    readonly property string versionLabel: (app.appVersion || Qt.application.version || "").length > 0
+        ? "v" + (app.appVersion || Qt.application.version) : ""
     readonly property bool homeDiscovery: route === "discover" && !searchActive && app.isCalendar
     readonly property bool isFullscreen: visibility === Window.FullScreen
     readonly property var coverPalettes: [["#393150", "#20192d"], ["#2e3c56", "#181e32"], ["#394b4e", "#1a292d"], ["#4a3b52", "#2a1b30"], ["#4c3d4b", "#2f1e2d"]]
@@ -239,171 +236,35 @@ ApplicationWindow {
         }).length + (options.patternMode > 0 && options.pattern.length > 0 ? 1 : 0);
     }
 
-    function requestQuit() {
-        if (smokeMode || windowQuitting) {
-            app.quit();
-            return;
-        }
-        windowQuitting = true;
-        windowQuitAnim.restart();
-    }
-
     onClosing: function (close) {
-        if (smokeMode || windowQuitting) {
-            close.accepted = true;
-            return;
-        }
-        if (app.canSuspendWindow()) {
-            close.accepted = false;
-            if (!windowClosingToTray) {
-                windowClosingToTray = true;
-                windowSuspendAnim.restart();
-            }
-            return;
-        }
         close.accepted = !app.suspendWindow();
-    }
-
-    onVisibleChanged: {
-        if (visible && !smokeMode && !windowClosingToTray && !windowQuitting && !windowEnterAnim.running && opacity < 0.99)
-            windowEnterAnim.restart();
     }
 
     Component.onCompleted: {
         if (!smokeMode) {
-            windowEnterAnim.restart();
+            contentRevealAnim.restart();
             if ((!app.catalog || app.catalog.length === 0) && !app.loading)
                 app.showCalendar();
         }
     }
 
-    ParallelAnimation {
-        id: windowEnterAnim
-        NumberAnimation {
-            target: shell
-            property: "opacity"
-            from: 0
-            to: 1
-            duration: 220
-            easing.type: Easing.OutCubic
-        }
-        NumberAnimation {
-            target: rootSurface
-            property: "scale"
-            from: 0.985
-            to: 1
-            duration: 240
-            easing.type: Easing.OutCubic
-        }
-    }
-
-    SequentialAnimation {
-        id: windowSuspendAnim
-        ParallelAnimation {
-            NumberAnimation {
-                target: shell
-                property: "opacity"
-                to: 0
-                duration: 150
-                easing.type: Easing.InCubic
-            }
-            NumberAnimation {
-                target: rootSurface
-                property: "scale"
-                to: 0.985
-                duration: 150
-                easing.type: Easing.InCubic
-            }
-        }
-        ScriptAction {
-            script: {
-                shell.windowClosingToTray = false;
-                app.suspendWindow();
-                rootSurface.scale = 1;
-            }
-        }
-    }
-
-    SequentialAnimation {
-        id: windowQuitAnim
-        ParallelAnimation {
-            NumberAnimation {
-                target: shell
-                property: "opacity"
-                to: 0
-                duration: 140
-                easing.type: Easing.InCubic
-            }
-            NumberAnimation {
-                target: rootSurface
-                property: "scale"
-                to: 0.985
-                duration: 140
-                easing.type: Easing.InCubic
-            }
-        }
-        ScriptAction {
-            script: app.quit()
-        }
-    }
-
-    SequentialAnimation {
-        id: fullscreenTransition
-        ParallelAnimation {
-            NumberAnimation {
-                target: fullscreenVeil
-                property: "opacity"
-                to: 0.78
-                duration: 115
-                easing.type: Easing.InQuad
-            }
-            NumberAnimation {
-                target: rootSurface
-                property: "scale"
-                to: 0.988
-                duration: 115
-                easing.type: Easing.InQuad
-            }
-        }
-        ScriptAction {
-            script: {
-                if (shell.targetFullscreen)
-                    shell.showFullScreen();
-                else
-                    shell.showNormal();
-                if (shell.pendingRouteAfterFullscreen.length > 0) {
-                    shell.route = shell.pendingRouteAfterFullscreen;
-                    shell.pendingRouteAfterFullscreen = "";
-                }
-            }
-        }
-        PauseAnimation { duration: 40 }
-        ParallelAnimation {
-            NumberAnimation {
-                target: fullscreenVeil
-                property: "opacity"
-                to: 0
-                duration: 210
-                easing.type: Easing.OutCubic
-            }
-            NumberAnimation {
-                target: rootSurface
-                property: "scale"
-                to: 1
-                duration: 210
-                easing.type: Easing.OutCubic
-            }
-        }
+    NumberAnimation {
+        id: contentRevealAnim
+        target: rootSurface
+        property: "opacity"
+        from: 0
+        to: 1
+        duration: 160
+        easing.type: Easing.OutCubic
     }
 
     Connections {
         target: app
         function onWindowRevealed() {
-            shell.windowClosingToTray = false;
             if (!smokeMode)
-                windowEnterAnim.restart();
+                contentRevealAnim.restart();
             else
-                shell.opacity = 1;
+                rootSurface.opacity = 1;
         }
     }
 
@@ -443,17 +304,8 @@ ApplicationWindow {
             return;
         if (route === "player") {
             playback.paused = true;
-            if (isFullscreen) {
-                if (smokeMode) {
-                    showNormal();
-                    route = routeName;
-                } else {
-                    targetFullscreen = false;
-                    pendingRouteAfterFullscreen = routeName;
-                    fullscreenTransition.restart();
-                }
-                return;
-            }
+            if (isFullscreen)
+                showNormal();
         }
         route = routeName;
     }
@@ -476,8 +328,8 @@ ApplicationWindow {
 
     function openVideo(path) {
         if (path) {
-            app.playPath(path);
             enterPlayer();
+            app.playPath(path);
         }
     }
 
@@ -503,18 +355,12 @@ ApplicationWindow {
     function setFullscreenMode(enter) {
         if (enter && route !== "player")
             return;
-        if (enter === isFullscreen || fullscreenTransition.running)
+        if (enter === isFullscreen)
             return;
-        if (smokeMode) {
-            if (enter)
-                showFullScreen();
-            else
-                showNormal();
-            return;
-        }
-        targetFullscreen = enter;
-        pendingRouteAfterFullscreen = "";
-        fullscreenTransition.restart();
+        if (enter)
+            showFullScreen();
+        else
+            showNormal();
     }
 
     function toggleFullscreen() {
@@ -604,19 +450,40 @@ ApplicationWindow {
     component RoutePane: Item {
         id: routePane
         property bool active: false
+        property bool enableSlide: true
         anchors.fill: parent
-        visible: active || opacity > 0.01
+        visible: active
         enabled: active
-        opacity: active ? 1 : 0
-        property real slideY: active ? 0 : 10
+        opacity: 1
+        property real slideY: 0
         transform: Translate { y: routePane.slideY }
-        Behavior on opacity {
-            enabled: !smokeMode
-            NumberAnimation { duration: 185; easing.type: Easing.OutCubic }
+        onActiveChanged: {
+            if (active && !smokeMode) {
+                enterAnim.restart();
+            } else {
+                enterAnim.stop();
+                opacity = 1;
+                slideY = 0;
+            }
         }
-        Behavior on slideY {
-            enabled: !smokeMode
-            NumberAnimation { duration: 210; easing.type: Easing.OutCubic }
+        ParallelAnimation {
+            id: enterAnim
+            NumberAnimation {
+                target: routePane
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: 145
+                easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: routePane
+                property: "slideY"
+                from: routePane.enableSlide ? 5 : 0
+                to: 0
+                duration: 155
+                easing.type: Easing.OutCubic
+            }
         }
     }
 
@@ -639,7 +506,7 @@ ApplicationWindow {
             color: sw.checked ? shell.paletteAccent : shell.paletteTrack
             border.color: sw.activeFocus ? shell.paletteAccent : "transparent"
             border.width: 1
-            Behavior on color { ColorAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
             Rectangle {
                 x: sw.checked ? parent.width - width - 3 : 3
                 anchors.verticalCenter: parent.verticalCenter
@@ -647,8 +514,63 @@ ApplicationWindow {
                 height: 18
                 radius: 9
                 color: sw.checked ? shell.paletteOnAccent : "#ffffff"
-                Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
             }
+        }
+    }
+
+    component ModernSpinBox: SpinBox {
+        id: spin
+        implicitWidth: 112
+        implicitHeight: 34
+        font.pixelSize: 13
+        opacity: enabled ? 1 : 0.45
+        contentItem: TextInput {
+            text: spin.textFromValue(spin.value, spin.locale)
+            font: spin.font
+            color: shell.paletteText
+            selectionColor: shell.paletteAccent
+            selectedTextColor: shell.paletteOnAccent
+            horizontalAlignment: Qt.AlignHCenter
+            verticalAlignment: Qt.AlignVCenter
+            readOnly: !spin.editable
+            validator: spin.validator
+            inputMethodHints: Qt.ImhFormattedNumbersOnly
+        }
+        up.indicator: Rectangle {
+            x: spin.mirrored ? 0 : parent.width - width
+            height: parent.height
+            width: 30
+            radius: 7
+            color: spin.up.pressed ? shell.paletteSelected : spin.up.hovered ? shell.paletteRaised : "transparent"
+            Behavior on color { ColorAnimation { duration: 110 } }
+            Text {
+                anchors.centerIn: parent
+                text: "+"
+                font.pixelSize: 15
+                color: shell.paletteText
+            }
+        }
+        down.indicator: Rectangle {
+            x: spin.mirrored ? parent.width - width : 0
+            height: parent.height
+            width: 30
+            radius: 7
+            color: spin.down.pressed ? shell.paletteSelected : spin.down.hovered ? shell.paletteRaised : "transparent"
+            Behavior on color { ColorAnimation { duration: 110 } }
+            Text {
+                anchors.centerIn: parent
+                text: "−"
+                font.pixelSize: 15
+                color: shell.paletteText
+            }
+        }
+        background: Rectangle {
+            radius: 8
+            color: shell.palettePanel
+            border.color: spin.activeFocus ? shell.paletteAccent : shell.paletteStroke
+            border.width: 1
+            Behavior on border.color { ColorAnimation { duration: 130 } }
         }
     }
 
@@ -718,9 +640,7 @@ ApplicationWindow {
         font.pixelSize: 13
         font.bold: primary
         opacity: enabled ? 1 : 0.42
-        scale: down ? 0.97 : 1.0
-        Behavior on scale { NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
-        Behavior on opacity { NumberAnimation { duration: 140 } }
+        Behavior on opacity { NumberAnimation { duration: 130 } }
         contentItem: Row {
             spacing: control.iconName.length > 0 && control.text.length > 0 ? 6 : 0
             anchors.centerIn: parent
@@ -896,8 +816,6 @@ ApplicationWindow {
         leftPadding: 13
         rightPadding: 10
         focusPolicy: Qt.TabFocus
-        scale: down ? 0.98 : 1.0
-        Behavior on scale { NumberAnimation { duration: 90 } }
         background: Rectangle {
             color: nav.selected ? shell.paletteSelected : nav.hovered ? shell.paletteRaised : "transparent"
             radius: 9
@@ -1014,14 +932,13 @@ ApplicationWindow {
         padding: 0
         focusPolicy: Qt.TabFocus
         Accessible.name: entry.title || "番剧详情"
-        scale: down ? 0.98 : hovered ? 1.016 : 1.0
-        Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
         background: Rectangle {
             radius: 10
-            color: card.hovered ? shell.paletteRaised : "transparent"
-            border.width: card.activeFocus ? 1 : 0
-            border.color: shell.paletteAccent
-            Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
+            color: card.down ? shell.paletteSelected : card.hovered ? shell.paletteRaised : "transparent"
+            border.width: 1
+            border.color: card.activeFocus ? shell.paletteAccent : card.hovered ? shell.paletteStroke : "transparent"
+            Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+            Behavior on border.color { ColorAnimation { duration: 130 } }
         }
         contentItem: ColumnLayout {
             spacing: 0
@@ -1441,6 +1358,16 @@ ApplicationWindow {
                         iconName: "settings"
                         routeName: "settings"
                     }
+                    Label {
+                        objectName: "sidebarVersion"
+                        visible: shell.versionLabel.length > 0
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        Layout.leftMargin: 13
+                        text: shell.versionLabel
+                        color: shell.paletteFaint
+                        font.pixelSize: 11
+                    }
                 }
             }
 
@@ -1470,7 +1397,7 @@ ApplicationWindow {
                             id: searchField
                             Layout.preferredWidth: Math.min(440, parent.width * 0.72)
                             implicitHeight: 39
-                            placeholderText: "搜索番剧（支持中文名 / 日文原名）"
+                            placeholderText: "搜索番剧"
                             placeholderTextColor: shell.paletteFaint
                             color: shell.paletteText
                             font.pixelSize: 13
@@ -1541,19 +1468,27 @@ ApplicationWindow {
                     RoutePane {
                         id: browsePane
                         active: shell.route === "discover" || shell.route === "following"
+                        property string lastSubRoute: "discover"
 
                         Connections {
                             target: shell
                             function onRouteChanged() {
-                                if (!smokeMode && (shell.route === "discover" || shell.route === "following"))
-                                    browseTabPulse.restart();
+                                if (shell.route === "discover" || shell.route === "following") {
+                                    if (!smokeMode && browsePane.visible && browsePane.lastSubRoute !== shell.route)
+                                        browseTabPulse.restart();
+                                    browsePane.lastSubRoute = shell.route;
+                                }
                             }
                         }
 
-                        ParallelAnimation {
+                        NumberAnimation {
                             id: browseTabPulse
-                            NumberAnimation { target: browseColumn; property: "opacity"; from: 0.55; to: 1; duration: 180; easing.type: Easing.OutCubic }
-                            NumberAnimation { target: browseColumn; property: "y"; from: 8; to: 0; duration: 190; easing.type: Easing.OutCubic }
+                            target: browseColumn
+                            property: "opacity"
+                            from: 0.45
+                            to: 1
+                            duration: 140
+                            easing.type: Easing.OutCubic
                         }
 
                         ScrollView {
@@ -2208,19 +2143,27 @@ ApplicationWindow {
                     RoutePane {
                         id: collectionPane
                         active: shell.route === "library" || shell.route === "downloads"
+                        property string lastSubRoute: "library"
 
                         Connections {
                             target: shell
                             function onRouteChanged() {
-                                if (!smokeMode && (shell.route === "library" || shell.route === "downloads"))
-                                    collectionTabPulse.restart();
+                                if (shell.route === "library" || shell.route === "downloads") {
+                                    if (!smokeMode && collectionPane.visible && collectionPane.lastSubRoute !== shell.route)
+                                        collectionTabPulse.restart();
+                                    collectionPane.lastSubRoute = shell.route;
+                                }
                             }
                         }
 
-                        ParallelAnimation {
+                        NumberAnimation {
                             id: collectionTabPulse
-                            NumberAnimation { target: collectionColumn; property: "opacity"; from: 0.55; to: 1; duration: 180; easing.type: Easing.OutCubic }
-                            NumberAnimation { target: collectionColumn; property: "y"; from: 8; to: 0; duration: 190; easing.type: Easing.OutCubic }
+                            target: collectionColumn
+                            property: "opacity"
+                            from: 0.45
+                            to: 1
+                            duration: 140
+                            easing.type: Easing.OutCubic
                         }
 
                         ScrollView {
@@ -2416,14 +2359,34 @@ ApplicationWindow {
                                 Item {
                                     Layout.preferredHeight: 12
                                 }
-                                Label {
+                                RowLayout {
                                     Layout.fillWidth: true
                                     Layout.leftMargin: 30
                                     Layout.rightMargin: 30
-                                    text: "设置"
-                                    color: shell.paletteText
-                                    font.pixelSize: 26
-                                    font.bold: true
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: "设置"
+                                        color: shell.paletteText
+                                        font.pixelSize: 26
+                                        font.bold: true
+                                    }
+                                    Rectangle {
+                                        objectName: "settingsVersionBadge"
+                                        visible: shell.versionLabel.length > 0
+                                        implicitWidth: settingsVersionLabel.implicitWidth + 18
+                                        implicitHeight: 26
+                                        radius: 13
+                                        color: shell.palettePanel
+                                        border.color: shell.paletteStroke
+                                        border.width: 1
+                                        Label {
+                                            id: settingsVersionLabel
+                                            anchors.centerIn: parent
+                                            text: "Anime Player " + shell.versionLabel
+                                            color: shell.paletteMuted
+                                            font.pixelSize: 12
+                                        }
+                                    }
                                 }
 
                                 Rectangle {
@@ -2520,7 +2483,7 @@ ApplicationWindow {
                                             Caption {
                                                 text: "保留天数"
                                             }
-                                            SpinBox {
+                                            ModernSpinBox {
                                                 id: days
                                                 from: 1
                                                 to: 365
@@ -2637,7 +2600,7 @@ ApplicationWindow {
                                                 text: "自动清理过期缓存"
                                             }
                                             Caption { text: "保留天数" }
-                                            SpinBox {
+                                            ModernSpinBox {
                                                 id: cacheDays
                                                 from: 1
                                                 to: 365
@@ -2668,7 +2631,7 @@ ApplicationWindow {
                                     }
                                     Action {
                                         text: "退出 Anime Player"
-                                        onClicked: shell.requestQuit()
+                                        onClicked: app.quit()
                                     }
                                 }
                                 Item {
@@ -2681,6 +2644,7 @@ ApplicationWindow {
                     RoutePane {
                         id: playingPane
                         active: shell.route === "player"
+                        enableSlide: false
 
                         ColumnLayout {
                             id: playing
@@ -2849,6 +2813,30 @@ ApplicationWindow {
                                         player: playback
                                         timeOffset: shell.danmakuOffset
                                         visible: shell.showDanmaku && !!playback.mediaPath
+                                    }
+                                    Rectangle {
+                                        id: fullscreenSettle
+                                        anchors.fill: parent
+                                        z: 30
+                                        color: "#07070c"
+                                        opacity: 0
+                                        visible: opacity > 0.01
+                                        Connections {
+                                            target: shell
+                                            function onIsFullscreenChanged() {
+                                                if (!smokeMode && playingPane.active)
+                                                    fullscreenSettleAnim.restart();
+                                            }
+                                        }
+                                        NumberAnimation {
+                                            id: fullscreenSettleAnim
+                                            target: fullscreenSettle
+                                            property: "opacity"
+                                            from: 0.24
+                                            to: 0
+                                            duration: 160
+                                            easing.type: Easing.OutCubic
+                                        }
                                     }
                                     Label {
                                         width: Math.min(parent.width - 30, 530)
@@ -3899,15 +3887,6 @@ ApplicationWindow {
                 }
             }
         }
-    }
-
-    Rectangle {
-        id: fullscreenVeil
-        anchors.fill: parent
-        z: 1000
-        color: "#07070c"
-        opacity: 0
-        visible: opacity > 0.01
     }
 
     DropArea {

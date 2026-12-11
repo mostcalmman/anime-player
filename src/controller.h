@@ -41,6 +41,7 @@ class Controller final : public QObject {
     Q_PROPERTY(int cacheKeepDays READ cacheKeepDays NOTIFY storageChanged)
     Q_PROPERTY(qint64 cacheBytes READ cacheBytes NOTIFY storageChanged)
     Q_PROPERTY(bool keepTorrents READ keepTorrents NOTIFY storageChanged)
+    Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
 
 public:
     Controller(QString dataDirectory, Player *player, bool schedule = true, QObject *parent = nullptr);
@@ -72,6 +73,7 @@ public:
     int cacheKeepDays() const;
     qint64 cacheBytes() const;
     bool keepTorrents() const;
+    QString appVersion() const { return QStringLiteral(ANIMEPLAYER_VERSION); }
 
     Q_INVOKABLE void showCalendar();
     Q_INVOKABLE void search(const QString &keyword);
