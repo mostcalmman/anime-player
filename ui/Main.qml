@@ -1177,32 +1177,44 @@ ApplicationWindow {
 
     component ProgressSlider: Slider {
         id: rail
-        property bool railHovered: railHoverHandler.hovered
+        property real hoverX: -1
+        readonly property bool railHovered: railHoverHandler.hovered
+        readonly property bool validHover: railHovered && hoverX >= 0
         readonly property bool expanded: railHovered || pressed
-        readonly property real hoverFraction: rail.availableWidth > 0
-            ? Math.max(0, Math.min(1, (railHoverHandler.point.position.x - rail.leftPadding) / rail.availableWidth))
+        readonly property real hoverFraction: rail.availableWidth > 0 && hoverX >= 0
+            ? Math.max(0, Math.min(1, (hoverX - rail.leftPadding) / rail.availableWidth))
             : 0
         implicitHeight: 28
         leftPadding: 0
         rightPadding: 0
         Accessible.name: "播放进度"
 
-        HoverHandler { id: railHoverHandler }
+        HoverHandler {
+            id: railHoverHandler
+            onPointChanged: {
+                if (hovered)
+                    rail.hoverX = point.position.x;
+            }
+            onHoveredChanged: {
+                if (!hovered)
+                    rail.hoverX = -1;
+            }
+        }
 
         Rectangle {
             id: hoverTooltip
             visible: opacity > 0.01
-            opacity: rail.enabled && (rail.railHovered || rail.pressed) ? 1 : 0
+            opacity: rail.enabled && (rail.validHover || rail.pressed) ? 1 : 0
             y: -height - 4
-            x: Math.max(0, Math.min(rail.width - width,
-                (rail.pressed ? rail.visualPosition : rail.hoverFraction) * rail.width - width / 2))
+            x: Math.round(Math.max(0, Math.min(rail.width - width,
+                (rail.pressed ? rail.visualPosition : rail.hoverFraction) * rail.width - width / 2)))
             width: hoverTimeText.implicitWidth + 14
             height: 24
             radius: 6
             color: "#e6171624"
             border.width: 1
             border.color: "#2bffffff"
-            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            Behavior on opacity { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
             Text {
                 id: hoverTimeText
                 anchors.centerIn: parent
@@ -1215,15 +1227,14 @@ ApplicationWindow {
 
         background: Rectangle {
             x: rail.leftPadding
-            y: rail.topPadding + (rail.availableHeight - height) / 2
+            y: Math.round(rail.topPadding + (rail.availableHeight - height) / 2)
             width: rail.availableWidth
             height: rail.expanded ? 6 : 4
             radius: height / 2
             color: "#4dffffff"
-            Behavior on height { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
             Rectangle {
-                visible: rail.enabled && rail.railHovered && !rail.pressed
-                width: rail.hoverFraction * parent.width
+                visible: rail.enabled && rail.validHover && !rail.pressed
+                width: Math.round(rail.hoverFraction * parent.width)
                 height: parent.height
                 radius: parent.radius
                 color: "#38ffffff"
@@ -1236,27 +1247,27 @@ ApplicationWindow {
             }
         }
         handle: Item {
-            x: rail.leftPadding + rail.visualPosition * (rail.availableWidth - width)
-            y: rail.topPadding + (rail.availableHeight - height) / 2
+            x: Math.round(rail.leftPadding + rail.visualPosition * (rail.availableWidth - width))
+            y: Math.round(rail.topPadding + (rail.availableHeight - height) / 2)
             width: 16
             height: 16
             Rectangle {
                 anchors.centerIn: parent
-                width: rail.expanded ? 16 : 0
-                height: width
-                radius: width / 2
+                width: 16
+                height: 16
+                radius: 8
                 color: "#45b6a4ff"
-                Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                opacity: rail.expanded ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
             }
             Rectangle {
                 anchors.centerIn: parent
-                width: rail.expanded ? 12 : 9
+                width: rail.expanded ? 12 : 10
                 height: width
                 radius: width / 2
                 color: "#ffffff"
                 border.width: rail.activeFocus ? 1.5 : 0
                 border.color: "#b6a4ff"
-                Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
             }
         }
     }
@@ -2202,11 +2213,78 @@ ApplicationWindow {
                         readonly property bool groupedMode: shell.route === "library" || shell.route === "reservations"
                         readonly property var groupedEntries: !visible || !groupedMode ? []
                             : shell.animeGroups(shell.route === "library" ? app.media : app.reservations)
-                        readonly property var taskEntries: !visible || shell.route !== "downloads" ? [] : (app.tasks || [])
+
+                        ListModel {
+                            id: downloadTasksModel
+                        }
+
+                        function syncDownloadTasks() {
+                            if (!collectionPane.visible || shell.route !== "downloads") {
+                                if (downloadTasksModel.count > 0)
+                                    downloadTasksModel.clear();
+                                return;
+                            }
+                            const source = app.tasks || [];
+                            const incomingHashes = Object.create(null);
+                            for (const row of source)
+                                incomingHashes[String(row.hash || "")] = true;
+                            for (let i = downloadTasksModel.count - 1; i >= 0; --i) {
+                                if (!incomingHashes[downloadTasksModel.get(i).hash])
+                                    downloadTasksModel.remove(i);
+                            }
+                            for (let idx = 0; idx < source.length; ++idx) {
+                                const item = source[idx];
+                                const itemHash = String(item.hash || "");
+                                const nextBp = Math.max(0, Math.min(10000, Math.round((Number(item.percent) || 0) * 100)));
+                                const record = {
+                                    hash: itemHash,
+                                    title: String(item.title || "未命名"),
+                                    episode: Number(item.episode) || 0,
+                                    state: String(item.state || ""),
+                                    detail: String(item.detail || ""),
+                                    percentBp: nextBp
+                                };
+                                let existingIdx = -1;
+                                for (let j = idx; j < downloadTasksModel.count; ++j) {
+                                    if (downloadTasksModel.get(j).hash === itemHash) {
+                                        existingIdx = j;
+                                        break;
+                                    }
+                                }
+                                if (existingIdx === -1) {
+                                    downloadTasksModel.insert(idx, record);
+                                } else {
+                                    if (existingIdx !== idx)
+                                        downloadTasksModel.move(existingIdx, idx, 1);
+                                    const cur = downloadTasksModel.get(idx);
+                                    if (cur.title !== record.title)
+                                        downloadTasksModel.setProperty(idx, "title", record.title);
+                                    if (cur.episode !== record.episode)
+                                        downloadTasksModel.setProperty(idx, "episode", record.episode);
+                                    if (cur.state !== record.state)
+                                        downloadTasksModel.setProperty(idx, "state", record.state);
+                                    if (cur.detail !== record.detail)
+                                        downloadTasksModel.setProperty(idx, "detail", record.detail);
+                                    if (cur.percentBp !== record.percentBp)
+                                        downloadTasksModel.setProperty(idx, "percentBp", record.percentBp);
+                                }
+                            }
+                        }
+
+                        Component.onCompleted: syncDownloadTasks()
+                        onVisibleChanged: syncDownloadTasks()
+
+                        Connections {
+                            target: app
+                            ignoreUnknownSignals: true
+                            function onTasksChanged() { collectionPane.syncDownloadTasks(); }
+                            function onLibraryChanged() { collectionPane.syncDownloadTasks(); }
+                        }
 
                         Connections {
                             target: shell
                             function onRouteChanged() {
+                                collectionPane.syncDownloadTasks();
                                 if (shell.route === "library" || shell.route === "downloads" || shell.route === "reservations") {
                                     if (!smokeMode && collectionPane.visible && collectionPane.lastSubRoute !== shell.route)
                                         collectionTabPulse.restart();
@@ -2269,7 +2347,7 @@ ApplicationWindow {
                                     Layout.rightMargin: 30
                                     visible: collectionPane.groupedMode
                                         ? collectionPane.groupedEntries.length === 0
-                                        : collectionPane.taskEntries.length === 0
+                                        : downloadTasksModel.count === 0
                                     heading: shell.route === "library" ? "片库为空" : shell.route === "reservations" ? "暂无预约分集" : "暂无下载任务"
                                     iconName: shell.route === "library" ? "library" : shell.route === "reservations" ? "reserve" : "downloads"
                                     message: shell.route === "library"
@@ -2461,15 +2539,24 @@ ApplicationWindow {
                                     }
                                 }
 
-                                // Download tasks list
+                                // Download tasks list (in-place model updates so delegates & progress bars never reset)
                                 Repeater {
                                     id: downloadTaskRepeater
-                                    model: collectionPane.taskEntries
+                                    objectName: "downloadTaskRepeater"
+                                    model: downloadTasksModel
                                     delegate: Rectangle {
                                         id: collectionCard
-                                        required property var modelData
-                                        readonly property bool failed: modelData.state === "failed" || modelData.state === "canceled" || modelData.state === "cancelled" || modelData.state === "error"
-                                        readonly property bool transferable: modelData.state === "running" || modelData.state === "downloading" || modelData.state === "active" || modelData.state === "queued" || modelData.state === "waiting"
+                                        required property string hash
+                                        required property string title
+                                        required property int episode
+                                        required property string state
+                                        required property string detail
+                                        required property int percentBp
+                                        property bool readyForAnim: false
+                                        Component.onCompleted: readyForAnim = true
+                                        objectName: "downloadCard-" + hash
+                                        readonly property bool failed: state === "failed" || state === "canceled" || state === "cancelled" || state === "error"
+                                        readonly property bool transferable: state === "running" || state === "downloading" || state === "active" || state === "queued" || state === "waiting"
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 30
                                         Layout.rightMargin: 30
@@ -2507,34 +2594,56 @@ ApplicationWindow {
                                                 spacing: 5
                                                 Label {
                                                     Layout.fillWidth: true
-                                                    text: collectionCard.modelData.title || "未命名"
+                                                    text: collectionCard.title || "未命名"
                                                     textFormat: Text.PlainText
                                                     color: shell.paletteText
                                                     font.pixelSize: 14
                                                     font.bold: true
                                                     elide: Text.ElideRight
                                                 }
-                                                Caption {
+                                                RowLayout {
                                                     Layout.fillWidth: true
-                                                    text: {
-                                                        const item = collectionCard.modelData;
-                                                        const episode = Number(item.episode) > 0 ? "第 " + item.episode + " 集  ·  " : "";
-                                                        return episode + shell.stateLabel(item.state) + (item.detail ? "  ·  " + item.detail : "");
+                                                    spacing: 8
+                                                    Caption {
+                                                        objectName: "downloadMeta-" + collectionCard.hash
+                                                        Layout.fillWidth: true
+                                                        text: {
+                                                            const ep = collectionCard.episode > 0 ? "第 " + collectionCard.episode + " 集  ·  " : "";
+                                                            const stateText = shell.stateLabel(collectionCard.state);
+                                                            const cleanDetail = (collectionCard.detail || "").replace(/^下载中\s*·\s*/, "");
+                                                            if (cleanDetail && cleanDetail !== stateText)
+                                                                return ep + stateText + "  ·  " + cleanDetail;
+                                                            return ep + stateText;
+                                                        }
+                                                        color: collectionCard.failed ? shell.paletteWarning : shell.paletteMuted
                                                     }
-                                                    color: collectionCard.failed ? shell.paletteWarning : shell.paletteMuted
+                                                    Caption {
+                                                        objectName: "downloadPercent-" + collectionCard.hash
+                                                        visible: collectionCard.transferable
+                                                        text: (collectionCard.percentBp / 100.0).toFixed(1) + "%"
+                                                        color: shell.paletteMuted
+                                                        font.bold: true
+                                                    }
                                                 }
                                                 Rectangle {
                                                     Layout.fillWidth: true
-                                                    Layout.preferredHeight: 4
+                                                    Layout.preferredHeight: 5
                                                     visible: collectionCard.transferable
                                                     color: shell.paletteTrack
-                                                    radius: 2
+                                                    radius: 2.5
                                                     Rectangle {
+                                                        id: taskProgressFill
+                                                        objectName: "downloadProgressFill-" + collectionCard.hash
                                                         height: parent.height
-                                                        width: parent.width * Math.max(0, Math.min(100, Number(collectionCard.modelData.percent) || 0)) / 100
+                                                        readonly property real targetRatio: Math.max(0, Math.min(1, collectionCard.percentBp / 10000.0))
+                                                        property real displayRatio: targetRatio
+                                                        Behavior on displayRatio {
+                                                            enabled: !smokeMode && collectionCard.readyForAnim
+                                                            NumberAnimation { duration: 160; easing.type: Easing.OutQuad }
+                                                        }
+                                                        width: parent.width * displayRatio
                                                         color: shell.paletteAccent
-                                                        radius: 2
-                                                        Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                                        radius: 2.5
                                                     }
                                                 }
                                             }
@@ -2542,13 +2651,13 @@ ApplicationWindow {
                                             Action {
                                                 visible: collectionCard.failed
                                                 text: "重试"
-                                                onClicked: app.retry(collectionCard.modelData.hash)
+                                                onClicked: app.retry(collectionCard.hash)
                                             }
                                             Action {
                                                 visible: collectionCard.transferable
                                                 text: "取消"
                                                 quiet: true
-                                                onClicked: app.cancel(collectionCard.modelData.hash)
+                                                onClicked: app.cancel(collectionCard.hash)
                                             }
                                         }
                                     }
@@ -2954,20 +3063,35 @@ ApplicationWindow {
                                     readonly property bool anyPopoverOpen: speedOpen || subtitleOpen || danmakuMoreOpen
                                     readonly property bool hudLocked: anyPopoverOpen || playbackRail.dragging
                                     readonly property bool controlsVisible: recentlyActive || playbackRail.dragging || anyPopoverOpen
+                                    onAnyPopoverOpenChanged: {
+                                        if (!anyPopoverOpen) {
+                                            if (screenHover.hovered)
+                                                screen.revealControls();
+                                            else if (!playbackRail.dragging)
+                                                screenLeaveTimer.restart();
+                                        }
+                                    }
                                     readonly property real displayPosition: playbackRail.dragging ? playbackRail.value
                                         : pendingSeek >= 0 ? pendingSeek : playback.position
 
                                     function closePopovers() {
+                                        speedOpenTimer.stop();
+                                        subtitleOpenTimer.stop();
+                                        danmakuOpenTimer.stop();
                                         speedOpen = false;
                                         subtitleOpen = false;
                                         danmakuMoreOpen = false;
                                     }
                                     function openPopover(which) {
+                                        speedOpenTimer.stop();
+                                        subtitleOpenTimer.stop();
+                                        danmakuOpenTimer.stop();
                                         speedOpen = which === "speed";
                                         subtitleOpen = which === "subtitle";
                                         danmakuMoreOpen = which === "danmaku";
                                     }
                                     function revealControls() {
+                                        screenLeaveTimer.stop();
                                         recentlyActive = true;
                                         if (playingPane.active)
                                             controlsTimeout.restart();
@@ -2985,6 +3109,17 @@ ApplicationWindow {
                                     }
 
                                     Timer {
+                                        id: screenLeaveTimer
+                                        interval: 80
+                                        onTriggered: {
+                                            if (!screenHover.hovered && !playbackRail.dragging && !screen.anyPopoverOpen) {
+                                                screen.recentlyActive = false;
+                                                controlsTimeout.stop();
+                                                screen.closePopovers();
+                                            }
+                                        }
+                                    }
+                                    Timer {
                                         id: controlsTimeout
                                         objectName: "playbackControlsTimeout"
                                         interval: 2600
@@ -2999,6 +3134,30 @@ ApplicationWindow {
                                         id: seekTimeout
                                         interval: 1500
                                         onTriggered: screen.pendingSeek = -1
+                                    }
+                                    Timer {
+                                        id: speedOpenTimer
+                                        interval: 90
+                                        onTriggered: {
+                                            if (speedBtnHover.hovered)
+                                                screen.openPopover("speed");
+                                        }
+                                    }
+                                    Timer {
+                                        id: subtitleOpenTimer
+                                        interval: 90
+                                        onTriggered: {
+                                            if (subtitleBtnHover.hovered)
+                                                screen.openPopover("subtitle");
+                                        }
+                                    }
+                                    Timer {
+                                        id: danmakuOpenTimer
+                                        interval: 90
+                                        onTriggered: {
+                                            if (danmakuMoreBtnHover.hovered)
+                                                screen.openPopover("danmaku");
+                                        }
                                     }
                                     Timer {
                                         id: speedCloseTimer
@@ -3140,9 +3299,7 @@ ApplicationWindow {
                                             if (hovered) {
                                                 screen.revealControls();
                                             } else if (!playbackRail.dragging) {
-                                                screen.recentlyActive = false;
-                                                controlsTimeout.stop();
-                                                screen.closePopovers();
+                                                screenLeaveTimer.restart();
                                             }
                                         }
                                     }
@@ -3165,7 +3322,7 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    Rectangle {
+                                    Item {
                                         id: playbackHud
                                         objectName: "playbackHud"
                                         z: 10
@@ -3174,23 +3331,21 @@ ApplicationWindow {
                                         anchors.bottom: parent.bottom
                                         height: 104
                                         clip: false
-                                        visible: opacity > 0.01
-                                        enabled: screen.controlsVisible
+                                        visible: opacity > 0.005
+                                        enabled: opacity > 0.05
                                         opacity: screen.controlsVisible ? 1 : 0
-                                        property real hudSlide: screen.controlsVisible ? 0 : 12
-                                        transform: Translate { y: playbackHud.hudSlide }
                                         Behavior on opacity {
                                             enabled: !smokeMode
-                                            NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
+                                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
                                         }
-                                        Behavior on hudSlide {
-                                            enabled: !smokeMode
-                                            NumberAnimation { duration: 210; easing.type: Easing.OutCubic }
-                                        }
-                                        gradient: Gradient {
-                                            GradientStop { position: 0; color: "#00000000" }
-                                            GradientStop { position: 0.42; color: "#990a0912" }
-                                            GradientStop { position: 1; color: "#e80a0912" }
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            gradient: Gradient {
+                                                GradientStop { position: 0; color: "#00000000" }
+                                                GradientStop { position: 0.42; color: "#990a0912" }
+                                                GradientStop { position: 1; color: "#e80a0912" }
+                                            }
                                         }
 
                                         // Keep buttons and timeline gestures from toggling the video behind the HUD.
@@ -3213,6 +3368,11 @@ ApplicationWindow {
                                                 from: 0
                                                 to: Math.max(1, playback.duration)
                                                 enabled: playback.duration > 0 && !!playback.mediaPath
+                                                onRailHoveredChanged: {
+                                                    if (railHovered && hoverX < 0 && screenHover.hovered) {
+                                                        hoverX = playbackRail.mapFromItem(screen, screenHover.point.position.x, 0).x;
+                                                    }
+                                                }
                                                 Binding on value {
                                                     when: !playbackRail.dragging
                                                     value: screen.pendingSeek >= 0 ? screen.pendingSeek : playback.position
@@ -3291,8 +3451,12 @@ ApplicationWindow {
                                                         onHoveredChanged: {
                                                             if (hovered) {
                                                                 speedCloseTimer.stop();
-                                                                screen.openPopover("speed");
+                                                                if (smokeMode)
+                                                                    screen.openPopover("speed");
+                                                                else
+                                                                    speedOpenTimer.restart();
                                                             } else {
+                                                                speedOpenTimer.stop();
                                                                 speedCloseTimer.restart();
                                                             }
                                                         }
@@ -3408,8 +3572,12 @@ ApplicationWindow {
                                                         onHoveredChanged: {
                                                             if (hovered) {
                                                                 subtitleCloseTimer.stop();
-                                                                screen.openPopover("subtitle");
+                                                                if (smokeMode)
+                                                                    screen.openPopover("subtitle");
+                                                                else
+                                                                    subtitleOpenTimer.restart();
                                                             } else {
+                                                                subtitleOpenTimer.stop();
                                                                 subtitleCloseTimer.restart();
                                                             }
                                                         }
@@ -3669,8 +3837,12 @@ ApplicationWindow {
                                                                     onHoveredChanged: {
                                                                         if (hovered) {
                                                                             danmakuCloseTimer.stop();
-                                                                            screen.openPopover("danmaku");
+                                                                            if (smokeMode)
+                                                                                screen.openPopover("danmaku");
+                                                                            else
+                                                                                danmakuOpenTimer.restart();
                                                                         } else {
+                                                                            danmakuOpenTimer.stop();
                                                                             danmakuCloseTimer.restart();
                                                                         }
                                                                     }

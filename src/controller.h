@@ -27,7 +27,7 @@ class Controller final : public QObject {
     Q_PROPERTY(bool discoveryEnriching READ discoveryEnriching NOTIFY discoveryChanged)
     Q_PROPERTY(QVariantList follows READ follows NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList media READ media NOTIFY libraryChanged)
-    Q_PROPERTY(QVariantList tasks READ tasks NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList tasks READ tasks NOTIFY tasksChanged)
     Q_PROPERTY(QVariantList reservations READ reservations NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList episodes READ episodes NOTIFY detailChanged)
     Q_PROPERTY(QVariantMap detail READ detail NOTIFY detailChanged)
@@ -110,6 +110,7 @@ signals:
     void featuredChanged();
     void discoveryChanged();
     void libraryChanged();
+    void tasksChanged();
     void detailChanged();
     void statusChanged();
     void storageChanged();

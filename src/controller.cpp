@@ -122,12 +122,13 @@ Controller::Controller(QString dataDirectory, Player *player, bool schedule, QOb
     connect(player_, &Player::errorChanged, this, [this] {
         if (!player_->error().isEmpty()) setNotice(player_->error());
     });
-    connect(&downloader_, &Downloader::progress, this, [this](const QString &hash, int percent, const QString &status) {
+    connect(&downloader_, &Downloader::progress, this, [this](const QString &hash, double percent, const QString &status) {
         const auto prior = taskStatus_.value(hash);
-        if (!prior.isEmpty() && prior.value("percent").toInt() == percent && prior.value("detail") == status) return;
+        if (!prior.isEmpty() && std::abs(prior.value("percent").toDouble() - percent) < 0.01 &&
+            prior.value("detail").toString() == status) return;
         if (prior.isEmpty()) library_.setTaskState(hash, QStringLiteral("downloading"), status);
         taskStatus_.insert(hash, {{"percent", percent}, {"detail", status}});
-        emit libraryChanged();
+        emit tasksChanged();
     });
     connect(&downloader_, &Downloader::failed, this, [this](const QString &hash, const QString &detail) {
         library_.setTaskState(hash, QStringLiteral("failed"), detail);
@@ -207,7 +208,11 @@ void Controller::setNotice(const QString &value) {
     notice_ = value;
     emit statusChanged();
 }
-void Controller::notifyLibrary() { emit libraryChanged(); emit detailChanged(); }
+void Controller::notifyLibrary() {
+    emit libraryChanged();
+    emit tasksChanged();
+    emit detailChanged();
+}
 
 QVariantList Controller::follows() const {
     auto rows = library_.following();
@@ -232,7 +237,7 @@ QVariantList Controller::tasks() const {
     for (auto &value : rows) {
         auto row = value.toMap();
         const auto extra = taskStatus_.value(row.value("hash").toString());
-        row.insert("percent", extra.value("percent", 0));
+        row.insert("percent", extra.value("percent", 0.0).toDouble());
         if (!extra.isEmpty()) row.insert("detail", extra.value("detail"));
         value = row;
     }

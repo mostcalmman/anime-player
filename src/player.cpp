@@ -553,6 +553,10 @@ public:
     }
 
     void render() override {
+        QQuickOpenGLUtils::resetOpenGLState();
+        if (auto *gl = QOpenGLContext::currentContext()) {
+            gl->functions()->glDisable(GL_SCISSOR_TEST);
+        }
         if (session_ && session_->handle && !context_ && !attempted_) {
             attempted_ = true;
             mpv_opengl_init_params gl{getProcAddress, nullptr};

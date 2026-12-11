@@ -5,11 +5,14 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QHostAddress>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <libtorrent/load_torrent.hpp>
 #include <libtorrent/session.hpp>
 #include <libtorrent/torrent_flags.hpp>
@@ -30,11 +33,13 @@ QByteArray torrent(const QByteArray &name, const QByteArray &payload, const QByt
     return peers ? "d8:announce" + bString(url) + info + 'e' : "d" + info + "8:url-list" + bString(url) + 'e';
 }
 
-void serve(QTcpSocket *client, const QByteArray &payload) {
+void serve(QTcpSocket *client, const QByteArray &payload, bool splitBody) {
     QObject::connect(client, &QTcpSocket::disconnected, client, &QObject::deleteLater);
-    QObject::connect(client, &QTcpSocket::readyRead, client, [client, payload, request = QByteArray{}]() mutable {
+    QObject::connect(client, &QTcpSocket::readyRead, client,
+                     [client, payload, splitBody, request = QByteArray{}, responded = false]() mutable {
         request += client->readAll();
-        if (!request.contains("\r\n\r\n")) return;
+        if (responded || !request.contains("\r\n\r\n")) return;
+        responded = true;
         QByteArray response("HTTP/1.1 200 OK\r\n");
         qint64 first = 0;
         qint64 last = payload.size() - 1;
@@ -51,9 +56,24 @@ void serve(QTcpSocket *client, const QByteArray &payload) {
         const auto content = payload.mid(first, last - first + 1);
         response += "Accept-Ranges: bytes\r\nConnection: close\r\nContent-Length: " +
                     QByteArray::number(content.size()) + "\r\n\r\n";
-        if (!request.startsWith("HEAD ")) response += content;
-        client->write(response);
-        client->disconnectFromHost();
+        if (request.startsWith("HEAD ")) {
+            client->write(response);
+            client->disconnectFromHost();
+            return;
+        }
+        if (!splitBody || content.size() < 2) {
+            client->write(response + content);
+            client->disconnectFromHost();
+            return;
+        }
+        const qsizetype midpoint = content.size() / 2;
+        client->write(response + content.left(midpoint));
+        client->flush();
+        const QByteArray secondChunk = content.mid(midpoint);
+        QTimer::singleShot(60, client, [client, secondChunk] {
+            client->write(secondChunk);
+            client->disconnectFromHost();
+        });
     });
 }
 }
@@ -81,12 +101,12 @@ int main(int argc, char **argv) {
         while (auto *client = server.nextPendingConnection()) {
             ++accepted;
             if (!peers) {
-                serve(client, payload);
+                serve(client, payload, true);
                 continue;
             }
             const auto port = seed->listen_port();
             const char compact[]{char(127), char(0), char(0), char(1), char(port >> 8), char(port & 255)};
-            serve(client, "d8:intervali60e5:peers" + bString(QByteArray(compact, sizeof(compact))) + 'e');
+            serve(client, "d8:intervali60e5:peers" + bString(QByteArray(compact, sizeof(compact))) + 'e', false);
         }
     });
     Downloader downloader(scratch.filePath(QStringLiteral("seeds")), scratch.filePath(QStringLiteral("media")),
@@ -94,7 +114,36 @@ int main(int argc, char **argv) {
     const auto series = QStringLiteral("Example [42]");
     const auto destination = scratch.filePath(QStringLiteral("alternate/Example [42]"));
     int received = 0;
+    int peakSimultaneousActive = 0;
+    QSet<QString> activeHashes;
+    QSet<QString> completedHashes;
+    QHash<QString, double> lastPercent;
+
+    QObject::connect(&downloader, &Downloader::progress, &application,
+                     [&](const QString &hash, double percent, const QString &status) {
+        if (percent < 0.0 || percent > 100.0 || status.startsWith(QStringLiteral("下载中 · "))) {
+            std::fprintf(stderr, "Invalid progress event for %s: %.4f (%s)\n",
+                         qPrintable(hash), percent, qPrintable(status));
+            application.exit(10);
+            return;
+        }
+        const double previous = lastPercent.value(hash, -1.0);
+        if (percent < previous) {
+            std::fprintf(stderr, "Non-monotonic progress for %s: %.4f < %.4f\n",
+                         qPrintable(hash), percent, previous);
+            application.exit(11);
+            return;
+        }
+        lastPercent.insert(hash, percent);
+        if (!completedHashes.contains(hash)) {
+            activeHashes.insert(hash);
+            peakSimultaneousActive = std::max(peakSimultaneousActive, int(activeHashes.size()));
+        }
+    });
+
     QObject::connect(&downloader, &Downloader::completed, &application, [&](const QString &hash, const QString &path) {
+        activeHashes.remove(hash);
+        completedHashes.insert(hash);
         QFile file(path);
         const bool opened = file.open(QIODevice::ReadOnly);
         const QByteArray actual = opened ? file.readAll() : QByteArray();
@@ -124,11 +173,19 @@ int main(int argc, char **argv) {
         application.exit(3);
     });
     QObject::connect(&downloader, &Downloader::idle, &application, [&] {
-        if (received == 2 && !downloader.busy()) application.exit(0);
+        if (received == 3 && !downloader.busy()) {
+            if (peakSimultaneousActive < 2) {
+                std::fprintf(stderr, "Expected parallel active downloads (>= 2), observed peak %d\n",
+                             peakSimultaneousActive);
+                application.exit(12);
+                return;
+            }
+            application.exit(0);
+        }
     });
     const auto url = QByteArray("http://127.0.0.1:") + QByteArray::number(server.serverPort()) + '/';
     QTimer::singleShot(peers ? 350 : 0, &application, [&] {
-        for (const auto &filename : {QByteArray("first.mkv"), QByteArray("second.mkv")}) {
+        for (const auto &filename : {QByteArray("first.mkv"), QByteArray("second.mkv"), QByteArray("third.mkv")}) {
             const auto data = torrent(filename, payload, url + (peers ? QByteArray("announce") : filename), peers);
             if (peers) {
                 QFile file(scratch.filePath(QString::fromLatin1(filename)));

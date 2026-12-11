@@ -1,5 +1,6 @@
 #pragma once
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QQueue>
 #include <QThread>
@@ -12,6 +13,7 @@ class Downloader final : public QObject {
     Q_OBJECT
 public:
     enum class Network { Normal, Loopback };
+    static constexpr int kMaxConcurrent = 8;
     explicit Downloader(QString stateDirectory, QString mediaDirectory, QObject *parent = nullptr,
                         Network network = Network::Normal);
     ~Downloader() override;
@@ -24,7 +26,7 @@ public:
     bool busy() const;
     QString root() const { return mediaDirectory_; }
 signals:
-    void progress(QString hash, int percent, QString status);
+    void progress(QString hash, double percent, QString status);
     void completed(QString hash, QString path);
     void failed(QString hash, QString reason);
     void idle();
@@ -38,17 +40,18 @@ private:
     void next();
     void tick();
     void closeSession();
-    void settle();
-    void finish();
-    void fail(const QString &reason);
+    void settle(Work &work);
+    void finishTask(const QString &hash);
+    void failTask(const QString &hash, const QString &reason);
     QString stateFile(const QString &hash, const QString &extension, const QString &seedFolder = {}) const;
     QString stateDirectory_;
     QString mediaDirectory_;
     QQueue<Job> queue_;
     std::unique_ptr<libtorrent::session> session_;
-    std::unique_ptr<Work> work_;
+    QHash<QString, std::shared_ptr<Work>> active_;
     QThread *closing_ = nullptr;
     QTimer timer_;
+    bool starting_ = false;
     bool quitting_ = false;
     Network network_;
 };

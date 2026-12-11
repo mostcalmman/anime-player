@@ -4,8 +4,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QPair>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QStorageInfo>
 #include <libtorrent/alert_types.hpp>
 #include <libtorrent/file_storage.hpp>
@@ -16,7 +18,9 @@
 #include <libtorrent/write_resume_data.hpp>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <exception>
+#include <utility>
 
 namespace lt = libtorrent;
 namespace {
@@ -126,13 +130,19 @@ struct Downloader::Work {
     QString seedFolder;
     QString video;
     QString directory;
+    QString storageRoot;
     qint64 videoSize = 0;
+    qint64 totalSize = 0;
     lt::torrent_handle handle;
     QElapsedTimer active;
     qint64 lastSaved = 0;
     qint64 lastProgressAt = 0;
     qint64 finishingAt = -1;
-    int lastProgress = -1;
+    double maxPercent = 0.0;
+    double lastActivePercent = 0.0;
+    double lastEmittedPercent = -1.0;
+    qint64 lastEmittedAt = -1000;
+    QString lastStatusText;
 };
 
 Downloader::Downloader(QString stateDirectory, QString mediaDirectory, QObject *parent, Network network)
@@ -149,9 +159,10 @@ Downloader::~Downloader() {
     if (closing_) {
         closing_->wait();
         delete closing_;
+        closing_ = nullptr;
     }
 }
-bool Downloader::busy() const { return work_ || !queue_.empty() || closing_ || session_; }
+bool Downloader::busy() const { return !active_.isEmpty() || !queue_.isEmpty() || closing_ || session_; }
 QString Downloader::stateFile(const QString &hash, const QString &extension, const QString &seedFolder) const {
     if (seedFolder.isEmpty()) return QDir(stateDirectory_).filePath(hash + extension);
     if (!safePath(seedFolder) || seedFolder.contains(u'/')) return {};
@@ -177,169 +188,304 @@ void Downloader::removeSeed(const QString &hash, const QString &seedFolder) {
     if (!seedFolder.isEmpty() && !path.isEmpty()) QDir(stateDirectory_).rmdir(seedFolder);
 }
 void Downloader::enqueue(const QString &hash, const QString &destination, const QString &seedFolder) {
-    if (quitting_ || !validHash(hash) || (work_ && work_->hash == hash) ||
+    if (quitting_ || !validHash(hash) || active_.contains(hash) ||
         std::any_of(queue_.cbegin(), queue_.cend(), [&hash](const Job &job) { return job.hash == hash; })) return;
     queue_.enqueue({hash, destination, seedFolder});
     next();
 }
 
 void Downloader::next() {
-    if (work_ || closing_ || quitting_) return;
-    while (!queue_.isEmpty()) {
-        const auto job = queue_.dequeue();
-        const auto &hash = job.hash;
-        QFile seed(stateFile(hash, QStringLiteral(".torrent"), job.seedFolder));
-        QString problem;
-        Selection selection;
-        if (seed.open(QIODevice::ReadOnly)) selection = inspectSeed(seed.read(4 * 1024 * 1024 + 1), &problem);
-        if (selection.hash != hash) {
-            emit failed(hash, problem.isEmpty() ? QStringLiteral("种子文件不存在或已改变") : problem);
-            continue;
-        }
-        const auto destination = job.destination.isEmpty() ? mediaDirectory_ : job.destination;
-        const auto directory = QDir(destination).filePath(hash);
-        if (QFileInfo(destination).isSymLink() || QFileInfo(directory).isSymLink() || !QDir().mkpath(directory)) {
-            emit failed(hash, QStringLiteral("无法创建下载目录"));
-            continue;
-        }
-        const auto canonicalRoot = QDir(destination).canonicalPath();
-        if (QDir(directory).canonicalPath() != QDir(canonicalRoot).filePath(hash)) {
-            emit failed(hash, QStringLiteral("下载目录已被重定向"));
-            continue;
-        }
-        const QStorageInfo storage(directory);
-        QFile resume(stateFile(hash, QStringLiteral(".fastresume"), job.seedFolder));
-        if (resume.open(QIODevice::ReadOnly)) {
-            lt::error_code code;
-            const auto bytes = resume.read(4 * 1024 * 1024 + 1);
-            auto previous = lt::read_resume_data({bytes.constData(), bytes.size()}, code);
-            if (!code && previous.info_hashes == selection.parameters.info_hashes) {
-                previous.ti = selection.parameters.ti;
-                previous.file_priorities = selection.parameters.file_priorities;
-                previous.renamed_files.clear();
-                selection.parameters = std::move(previous);
-            }
-        } else if (storage.isValid() && storage.bytesAvailable() >= 0 && storage.bytesAvailable() < selection.size) {
-            emit failed(hash, QStringLiteral("目标磁盘空间不足"));
-            continue;
-        }
-
-        if (!session_) {
-            lt::settings_pack settings;
-            settings.set_bool(lt::settings_pack::enable_upnp, false);
-            settings.set_bool(lt::settings_pack::enable_natpmp, false);
-            settings.set_bool(lt::settings_pack::enable_lsd, false);
-            const bool localOnly = network_ == Network::Loopback;
-            settings.set_bool(lt::settings_pack::enable_dht, !localOnly);
-            settings.set_str(lt::settings_pack::listen_interfaces, localOnly ? "127.0.0.1:0" : "0.0.0.0:0,[::]:0");
-            settings.set_int(lt::settings_pack::connections_limit, 70);
-            const auto alerts = lt::alert_category::status | lt::alert_category::error | lt::alert_category::storage;
-            settings.set_int(lt::settings_pack::alert_mask, int(static_cast<std::uint32_t>(alerts)));
-            try {
-                session_ = std::make_unique<lt::session>(std::move(settings));
-                session_->set_alert_notify([this] {
-                    QMetaObject::invokeMethod(this, &Downloader::tick, Qt::QueuedConnection);
-                });
-            } catch (const std::exception &e) {
-                emit failed(hash, QString::fromUtf8(e.what()));
+    if (starting_ || closing_ || quitting_) return;
+    struct StartingGuard {
+        bool &flag;
+        ~StartingGuard() { flag = false; }
+    };
+    starting_ = true;
+    {
+        StartingGuard guard{starting_};
+        while (!quitting_ && !closing_ && active_.size() < kMaxConcurrent && !queue_.isEmpty()) {
+            const auto job = queue_.dequeue();
+            const auto &hash = job.hash;
+            QFile seed(stateFile(hash, QStringLiteral(".torrent"), job.seedFolder));
+            QString problem;
+            Selection selection;
+            if (seed.open(QIODevice::ReadOnly)) selection = inspectSeed(seed.read(4 * 1024 * 1024 + 1), &problem);
+            if (selection.hash != hash) {
+                emit failed(hash, problem.isEmpty() ? QStringLiteral("种子文件不存在或已改变") : problem);
                 continue;
             }
+            const auto destination = job.destination.isEmpty() ? mediaDirectory_ : job.destination;
+            const auto directory = QDir(destination).filePath(hash);
+            if (QFileInfo(destination).isSymLink() || QFileInfo(directory).isSymLink() || !QDir().mkpath(directory)) {
+                emit failed(hash, QStringLiteral("无法创建下载目录"));
+                continue;
+            }
+            const auto canonicalRoot = QDir(destination).canonicalPath();
+            if (QDir(directory).canonicalPath() != QDir(canonicalRoot).filePath(hash)) {
+                emit failed(hash, QStringLiteral("下载目录已被重定向"));
+                continue;
+            }
+            const QStorageInfo storage(directory);
+            bool resumed = false;
+            QFile resume(stateFile(hash, QStringLiteral(".fastresume"), job.seedFolder));
+            if (resume.open(QIODevice::ReadOnly)) {
+                lt::error_code code;
+                const auto bytes = resume.read(4 * 1024 * 1024 + 1);
+                auto previous = lt::read_resume_data({bytes.constData(), bytes.size()}, code);
+                if (!code && previous.info_hashes == selection.parameters.info_hashes) {
+                    previous.ti = selection.parameters.ti;
+                    previous.file_priorities = selection.parameters.file_priorities;
+                    previous.renamed_files.clear();
+                    selection.parameters = std::move(previous);
+                    resumed = true;
+                }
+            }
+            if (!resumed && storage.isValid() && storage.bytesAvailable() >= 0) {
+                qint64 reserved = 0;
+                const auto rootPath = storage.rootPath();
+                if (!rootPath.isEmpty()) {
+                    for (const auto &other : std::as_const(active_)) {
+                        if (other->finishingAt >= 0 || other->storageRoot != rootPath || !other->handle.is_valid())
+                            continue;
+                        qint64 wanted = other->totalSize;
+                        qint64 done = 0;
+                        try {
+                            const auto st = other->handle.status();
+                            if (st.total_wanted > 0) wanted = st.total_wanted;
+                            done = st.total_wanted_done;
+                        } catch (const std::exception &) {
+                        }
+                        reserved += std::max<qint64>(0, wanted - done);
+                    }
+                }
+                if (storage.bytesAvailable() - reserved < selection.size) {
+                    emit failed(hash, QStringLiteral("目标磁盘空间不足"));
+                    continue;
+                }
+            }
+
+            if (!session_) {
+                lt::settings_pack settings;
+                settings.set_bool(lt::settings_pack::enable_upnp, false);
+                settings.set_bool(lt::settings_pack::enable_natpmp, false);
+                settings.set_bool(lt::settings_pack::enable_lsd, false);
+                const bool localOnly = network_ == Network::Loopback;
+                settings.set_bool(lt::settings_pack::enable_dht, !localOnly);
+                settings.set_str(lt::settings_pack::listen_interfaces, localOnly ? "127.0.0.1:0" : "0.0.0.0:0,[::]:0");
+                settings.set_int(lt::settings_pack::connections_limit, 280);
+                settings.set_int(lt::settings_pack::active_downloads, kMaxConcurrent);
+                settings.set_int(lt::settings_pack::active_limit, kMaxConcurrent + 4);
+                const auto alerts = lt::alert_category::status | lt::alert_category::error | lt::alert_category::storage;
+                settings.set_int(lt::settings_pack::alert_mask, int(static_cast<std::uint32_t>(alerts)));
+                try {
+                    session_ = std::make_unique<lt::session>(std::move(settings));
+                    session_->set_alert_notify([this] {
+                        QMetaObject::invokeMethod(this, &Downloader::tick, Qt::QueuedConnection);
+                    });
+                } catch (const std::exception &e) {
+                    emit failed(hash, QString::fromUtf8(e.what()));
+                    continue;
+                }
+            }
+            auto &parameters = selection.parameters;
+            parameters.save_path = directory.toStdString();
+            parameters.max_connections = 60;
+            parameters.flags &= ~(lt::torrent_flags::auto_managed | lt::torrent_flags::paused |
+                                  lt::torrent_flags::seed_mode | lt::torrent_flags::upload_mode |
+                                  lt::torrent_flags::share_mode);
+            lt::error_code code;
+            const auto handle = session_->add_torrent(std::move(parameters), code);
+            if (code || !handle.is_valid()) {
+                emit failed(hash, code ? QString::fromStdString(code.message()) : QStringLiteral("无法添加下载任务"));
+                continue;
+            }
+            double initialPercent = 0.0;
+            try {
+                initialPercent = std::clamp(handle.status().progress_ppm / 10000.0, 0.0, 99.9);
+            } catch (const std::exception &) {
+            }
+            const auto initialStatus = QStringLiteral("正在连接节点");
+            auto work = std::make_shared<Work>();
+            work->hash = hash;
+            work->seedFolder = job.seedFolder;
+            work->video = selection.video;
+            work->directory = directory;
+            work->storageRoot = storage.rootPath();
+            work->videoSize = selection.videoSize;
+            work->totalSize = selection.size;
+            work->handle = handle;
+            work->active.start();
+            work->maxPercent = initialPercent;
+            work->lastActivePercent = initialPercent;
+            work->lastEmittedPercent = initialPercent;
+            work->lastEmittedAt = 0;
+            work->lastStatusText = initialStatus;
+            active_.insert(hash, std::move(work));
+            emit progress(hash, initialPercent, initialStatus);
         }
-        auto &parameters = selection.parameters;
-        parameters.save_path = directory.toStdString();
-        parameters.flags &= ~(lt::torrent_flags::auto_managed | lt::torrent_flags::paused |
-                              lt::torrent_flags::seed_mode | lt::torrent_flags::upload_mode |
-                              lt::torrent_flags::share_mode);
-        lt::error_code code;
-        const auto handle = session_->add_torrent(std::move(parameters), code);
-        if (code) {
-            emit failed(hash, QString::fromStdString(code.message()));
-            continue;
-        }
-        work_ = std::make_unique<Work>();
-        work_->hash = hash;
-        work_->seedFolder = job.seedFolder;
-        work_->video = selection.video;
-        work_->directory = directory;
-        work_->videoSize = selection.videoSize;
-        work_->handle = handle;
-        work_->active.start();
-        timer_.start();
-        emit progress(hash, 0, QStringLiteral("正在连接节点"));
-        return;
     }
-    closeSession();
+    if (quitting_ || closing_) return;
+    if (!active_.isEmpty()) {
+        if (!timer_.isActive()) timer_.start();
+    } else if (queue_.isEmpty()) {
+        closeSession();
+    }
 }
 
 void Downloader::tick() {
-    if (!session_ || !work_) return;
-    std::vector<lt::alert *> alerts;
-    session_->pop_alerts(&alerts);
-    for (const auto *alert : alerts) {
-        if (const auto *resume = lt::alert_cast<lt::save_resume_data_alert>(alert)) {
-            if (resume->handle != work_->handle) continue;
-            const auto bytes = lt::write_resume_data_buf(resume->params);
-            writeFile(stateFile(work_->hash, QStringLiteral(".fastresume"), work_->seedFolder), {bytes.data(), qsizetype(bytes.size())});
+    if (!session_ || quitting_ || active_.isEmpty()) return;
+    const auto findWork = [this](const lt::torrent_handle &handle) -> std::shared_ptr<Work> {
+        for (const auto &work : std::as_const(active_)) {
+            if (work->handle == handle) return work;
         }
-        if (const auto *finished = lt::alert_cast<lt::torrent_finished_alert>(alert)) {
-            if (finished->handle == work_->handle) settle();
-        }
-        if (const auto *flushed = lt::alert_cast<lt::cache_flushed_alert>(alert)) {
-            if (flushed->handle == work_->handle && work_->finishingAt >= 0) {
-                finish();
-                return;
+        return nullptr;
+    };
+
+    QList<QPair<QString, QString>> toFail;
+    QStringList toFinish;
+    QStringList toSettle;
+    {
+        std::vector<lt::alert *> alerts;
+        session_->pop_alerts(&alerts);
+        for (const auto *alert : alerts) {
+            if (const auto *resume = lt::alert_cast<lt::save_resume_data_alert>(alert)) {
+                if (const auto work = findWork(resume->handle)) {
+                    const auto bytes = lt::write_resume_data_buf(resume->params);
+                    writeFile(stateFile(work->hash, QStringLiteral(".fastresume"), work->seedFolder),
+                              {bytes.data(), qsizetype(bytes.size())});
+                }
+            }
+            if (const auto *finished = lt::alert_cast<lt::torrent_finished_alert>(alert)) {
+                if (const auto work = findWork(finished->handle); work && !toSettle.contains(work->hash))
+                    toSettle.append(work->hash);
+            }
+            if (const auto *flushed = lt::alert_cast<lt::cache_flushed_alert>(alert)) {
+                if (const auto work = findWork(flushed->handle);
+                    work && work->finishingAt >= 0 && !toFinish.contains(work->hash)) {
+                    toFinish.append(work->hash);
+                }
+            }
+            if (const auto *error = lt::alert_cast<lt::torrent_error_alert>(alert)) {
+                if (const auto work = findWork(error->handle)) {
+                    const bool listed = std::any_of(toFail.cbegin(), toFail.cend(),
+                                                    [&work](const auto &item) { return item.first == work->hash; });
+                    if (!listed) toFail.emplaceBack(work->hash, QString::fromStdString(error->error.message()));
+                }
             }
         }
-        if (const auto *error = lt::alert_cast<lt::torrent_error_alert>(alert)) {
-            if (error->handle == work_->handle) {
-                fail(QString::fromStdString(error->error.message()));
-                return;
-            }
+    }
+
+    bool changed = false;
+    for (const auto &[hash, reason] : std::as_const(toFail)) {
+        if (!session_ || quitting_) return;
+        if (active_.contains(hash)) {
+            failTask(hash, reason);
+            changed = true;
         }
     }
-    if (work_->finishingAt >= 0) {
-        if (work_->active.elapsed() - work_->finishingAt > 15000)
-            fail(QStringLiteral("写入视频文件超时，可重试后重新校验"));
-        return;
+    for (const auto &hash : std::as_const(toFinish)) {
+        if (!session_ || quitting_) return;
+        if (active_.contains(hash)) {
+            finishTask(hash);
+            changed = true;
+        }
     }
-    const auto status = work_->handle.status();
-    if (status.errc) {
-        fail(QString::fromStdString(status.errc.message()));
-        return;
+    for (const auto &hash : std::as_const(toSettle)) {
+        if (!session_ || quitting_) return;
+        if (const auto work = active_.value(hash)) settle(*work);
     }
-    if (status.is_finished) {
-        settle();
-        return;
+
+    const auto hashes = active_.keys();
+    for (const auto &hash : hashes) {
+        if (!session_ || quitting_) return;
+        const auto work = active_.value(hash);
+        if (!work) continue;
+        if (work->finishingAt >= 0) {
+            if (work->active.elapsed() - work->finishingAt > 15000) {
+                failTask(hash, QStringLiteral("写入视频文件超时，可重试后重新校验"));
+                changed = true;
+            }
+            continue;
+        }
+        lt::torrent_status status;
+        try {
+            status = work->handle.status();
+        } catch (const std::exception &e) {
+            failTask(hash, QString::fromUtf8(e.what()));
+            changed = true;
+            continue;
+        }
+        if (status.errc) {
+            failTask(hash, QString::fromStdString(status.errc.message()));
+            changed = true;
+            continue;
+        }
+        if (status.is_finished) {
+            settle(*work);
+            continue;
+        }
+        const auto elapsed = work->active.elapsed();
+        if (elapsed - work->lastSaved > 15000) {
+            work->lastSaved = elapsed;
+            work->handle.save_resume_data(lt::torrent_handle::only_if_modified);
+        }
+        const double rawPercent = std::clamp(status.progress_ppm / 10000.0, 0.0, 99.9);
+        const double percent = std::max(work->maxPercent, rawPercent);
+        if (percent > work->lastActivePercent + 0.001 || status.download_payload_rate > 0) {
+            work->lastProgressAt = elapsed;
+            work->lastActivePercent = percent;
+        }
+        work->maxPercent = percent;
+        if (elapsed - work->lastProgressAt > 10 * 60 * 1000) {
+            failTask(hash, QStringLiteral("长时间没有下载进度，可稍后重试"));
+            changed = true;
+            continue;
+        }
+        QString statusText;
+        if (status.state == lt::torrent_status::checking_files ||
+            status.state == lt::torrent_status::checking_resume_data) {
+            statusText = QStringLiteral("正在校验文件");
+        } else if (status.num_peers == 0 && status.download_payload_rate <= 0) {
+            statusText = QStringLiteral("等待可用节点");
+        } else if (status.download_payload_rate >= 1024 * 1024) {
+            statusText = QStringLiteral("%1 MiB/s").arg(status.download_payload_rate / (1024.0 * 1024.0), 0, 'f', 1);
+        } else {
+            statusText = QStringLiteral("%1 KiB/s").arg(status.download_payload_rate / 1024);
+        }
+        const bool updated = (percent != work->lastEmittedPercent) || (statusText != work->lastStatusText);
+        if (updated && (statusText != work->lastStatusText ||
+                        std::abs(percent - work->lastEmittedPercent) >= 0.05 ||
+                        elapsed - work->lastEmittedAt >= 200)) {
+            work->lastEmittedPercent = percent;
+            work->lastEmittedAt = elapsed;
+            work->lastStatusText = statusText;
+            emit progress(hash, percent, statusText);
+        }
     }
-    const auto elapsed = work_->active.elapsed();
-    if (elapsed - work_->lastSaved > 15000) {
-        work_->lastSaved = elapsed;
-        work_->handle.save_resume_data(lt::torrent_handle::only_if_modified);
-    }
-    const int percent = status.progress_ppm / 10000;
-    if (percent != work_->lastProgress || status.download_payload_rate > 0) {
-        work_->lastProgressAt = elapsed;
-        work_->lastProgress = percent;
-    }
-    if (elapsed - work_->lastProgressAt > 10 * 60 * 1000) {
-        fail(QStringLiteral("长时间没有下载进度，可稍后重试"));
-        return;
-    }
-    emit progress(work_->hash, percent, status.num_peers == 0 ? QStringLiteral("等待可用节点") :
-                  QStringLiteral("下载中 · %1 KiB/s").arg(status.download_payload_rate / 1024));
+    if (changed || active_.isEmpty()) next();
 }
 
-void Downloader::settle() {
-    if (work_->finishingAt >= 0) return;
-    work_->finishingAt = work_->active.elapsed();
-    work_->handle.pause();
-    work_->handle.flush_cache();
-    emit progress(work_->hash, 100, QStringLiteral("正在完成写入"));
+void Downloader::settle(Work &work) {
+    if (work.finishingAt >= 0) return;
+    work.finishingAt = work.active.elapsed();
+    if (work.handle.is_valid()) {
+        work.handle.pause();
+        work.handle.flush_cache();
+    }
+    const auto statusText = QStringLiteral("正在完成写入");
+    const auto hash = work.hash;
+    work.maxPercent = 100.0;
+    work.lastActivePercent = 100.0;
+    work.lastEmittedPercent = 100.0;
+    work.lastEmittedAt = work.finishingAt;
+    work.lastStatusText = statusText;
+    emit progress(hash, 100.0, statusText);
 }
 
-void Downloader::finish() {
-    auto task = std::move(work_);
-    session_->remove_torrent(task->handle);
+void Downloader::finishTask(const QString &hash) {
+    const auto task = active_.take(hash);
+    if (!task) return;
+    if (session_ && task->handle.is_valid()) session_->remove_torrent(task->handle);
     const auto path = QFileInfo(QDir(task->directory).filePath(task->video)).canonicalFilePath();
     const auto taskRoot = QDir(task->directory).canonicalPath();
     const QFileInfo file(path);
@@ -349,24 +495,28 @@ void Downloader::finish() {
     } else {
         emit failed(task->hash, QStringLiteral("无法核对完成的视频文件"));
     }
-    next();
 }
 
-void Downloader::fail(const QString &reason) {
-    auto task = std::move(work_);
-    task->handle.pause();
-    session_->remove_torrent(task->handle);
+void Downloader::failTask(const QString &hash, const QString &reason) {
+    const auto task = active_.take(hash);
+    if (!task) return;
+    if (task->handle.is_valid()) task->handle.pause();
+    if (session_ && task->handle.is_valid()) session_->remove_torrent(task->handle);
     emit failed(task->hash, reason);
-    next();
 }
+
 void Downloader::cancel(const QString &hash) {
     queue_.removeIf([&hash](const Job &job) { return job.hash == hash; });
-    if (work_ && work_->hash == hash) fail(QStringLiteral("已取消，可重新下载"));
+    if (active_.contains(hash)) {
+        failTask(hash, QStringLiteral("已取消，可重新下载"));
+        next();
+    }
 }
+
 void Downloader::closeSession() {
     timer_.stop();
     if (!session_) {
-        if (!closing_) emit idle();
+        if (!closing_ && !quitting_) emit idle();
         return;
     }
     session_->set_alert_notify({});
@@ -387,29 +537,48 @@ void Downloader::closeSession() {
 void Downloader::shutdown() {
     if (quitting_) return;
     quitting_ = true;
+    timer_.stop();
     queue_.clear();
-    if (work_ && session_) {
-        work_->handle.pause();
-        work_->handle.save_resume_data(lt::torrent_handle::flush_disk_cache);
+    if (!active_.isEmpty() && session_) {
+        session_->set_alert_notify({});
+        QSet<QString> waiting;
+        for (const auto &work : std::as_const(active_)) {
+            if (!work->handle.is_valid()) continue;
+            work->handle.pause();
+            if (work->finishingAt < 0) {
+                work->handle.save_resume_data(lt::torrent_handle::flush_disk_cache);
+                waiting.insert(work->hash);
+            }
+        }
         QElapsedTimer limit;
         limit.start();
-        while (limit.elapsed() < 1200) {
+        while (!waiting.isEmpty() && limit.elapsed() < 1500) {
             session_->wait_for_alert(std::chrono::milliseconds(60));
             std::vector<lt::alert *> alerts;
             session_->pop_alerts(&alerts);
-            bool saved = false;
             for (const auto *alert : alerts) {
                 if (const auto *resume = lt::alert_cast<lt::save_resume_data_alert>(alert)) {
-                    if (resume->handle != work_->handle) continue;
-                    const auto bytes = lt::write_resume_data_buf(resume->params);
-                    writeFile(stateFile(work_->hash, QStringLiteral(".fastresume"), work_->seedFolder), {bytes.data(), qsizetype(bytes.size())});
-                    saved = true;
+                    for (const auto &work : std::as_const(active_)) {
+                        if (work->handle != resume->handle) continue;
+                        const auto bytes = lt::write_resume_data_buf(resume->params);
+                        writeFile(stateFile(work->hash, QStringLiteral(".fastresume"), work->seedFolder),
+                                  {bytes.data(), qsizetype(bytes.size())});
+                        waiting.remove(work->hash);
+                        break;
+                    }
+                } else if (const auto *failedResume = lt::alert_cast<lt::save_resume_data_failed_alert>(alert)) {
+                    for (const auto &work : std::as_const(active_)) {
+                        if (work->handle != failedResume->handle) continue;
+                        waiting.remove(work->hash);
+                        break;
+                    }
                 }
             }
-            if (saved) break;
         }
-        session_->remove_torrent(work_->handle);
-        work_.reset();
+        for (const auto &work : std::as_const(active_)) {
+            if (work->handle.is_valid()) session_->remove_torrent(work->handle);
+        }
     }
+    active_.clear();
     closeSession();
 }
