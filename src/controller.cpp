@@ -169,17 +169,23 @@ void Controller::setWindow(QWindow *window) {
     });
     tray_.show();
 }
+bool Controller::canSuspendWindow() const {
+    return !quitting_ && tray_.isVisible() && window_;
+}
 bool Controller::suspendWindow() {
-    if (quitting_ || !tray_.isVisible() || !window_) return false;
+    if (!canSuspendWindow()) return false;
     player_->setPaused(true);
     window_->hide();
     return true;
 }
 void Controller::revealWindow() {
     if (window_) {
+        const bool hidden = !window_->isVisible();
+        if (hidden) window_->setOpacity(0.0);
         window_->show();
         window_->raise();
         window_->requestActivate();
+        emit windowRevealed();
     }
 }
 void Controller::quit() {

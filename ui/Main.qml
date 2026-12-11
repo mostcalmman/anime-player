@@ -16,27 +16,28 @@ ApplicationWindow {
     minimumWidth: 880
     minimumHeight: 620
     visible: true
+    opacity: smokeMode ? 1 : 0
     color: paletteCanvas
     title: "Anime Player"
 
     readonly property var themeModes: ["light", "dark", "system"]
     readonly property string themeMode: themeModes.includes(appearance.themeMode) ? appearance.themeMode : "system"
     readonly property bool darkTheme: themeMode === "dark" || (themeMode === "system" && Application.styleHints.colorScheme !== Qt.ColorScheme.Light)
-    readonly property color paletteCanvas: darkTheme ? "#111119" : "#f6f5fb"
-    readonly property color paletteSidebar: darkTheme ? "#161620" : "#ffffff"
-    readonly property color palettePanel: darkTheme ? "#1c1c28" : "#f1eff7"
-    readonly property color paletteRaised: darkTheme ? "#242434" : "#ebe7f7"
-    readonly property color paletteStroke: darkTheme ? "#2b2b3c" : "#d8d2e6"
-    readonly property color paletteText: darkTheme ? "#f4f2ff" : "#251f35"
-    readonly property color paletteMuted: darkTheme ? "#aaa8bd" : "#555164"
-    readonly property color paletteFaint: darkTheme ? "#8e8ba4" : "#686379"
-    readonly property color paletteAccent: darkTheme ? "#b6a4ff" : "#6046af"
-    readonly property color paletteOnAccent: darkTheme ? "#211a37" : "#ffffff"
-    readonly property color paletteSuccess: darkTheme ? "#9be3c8" : "#256c52"
-    readonly property color paletteWarning: darkTheme ? "#f1c18d" : "#894915"
-    readonly property color paletteScore: darkTheme ? "#e9cb87" : "#835916"
-    readonly property color paletteSelected: darkTheme ? "#2b2440" : "#eae2ff"
-    readonly property color paletteTrack: darkTheme ? "#414052" : "#d0c9de"
+    readonly property color paletteCanvas: darkTheme ? "#101018" : "#f7f6fc"
+    readonly property color paletteSidebar: darkTheme ? "#161621" : "#ffffff"
+    readonly property color palettePanel: darkTheme ? "#1d1d2b" : "#f1eff9"
+    readonly property color paletteRaised: darkTheme ? "#262638" : "#eae5f8"
+    readonly property color paletteStroke: darkTheme ? "#2c2c40" : "#ddd7ec"
+    readonly property color paletteText: darkTheme ? "#f5f3ff" : "#221c33"
+    readonly property color paletteMuted: darkTheme ? "#aaa7be" : "#59546b"
+    readonly property color paletteFaint: darkTheme ? "#85819d" : "#746e88"
+    readonly property color paletteAccent: darkTheme ? "#b6a4ff" : "#6246b5"
+    readonly property color paletteOnAccent: darkTheme ? "#1f1736" : "#ffffff"
+    readonly property color paletteSuccess: darkTheme ? "#9be3c8" : "#236b50"
+    readonly property color paletteWarning: darkTheme ? "#f1c18d" : "#8f4c16"
+    readonly property color paletteScore: darkTheme ? "#ebd08b" : "#8c5f14"
+    readonly property color paletteSelected: darkTheme ? "#2b2442" : "#ece5ff"
+    readonly property color paletteTrack: darkTheme ? "#414056" : "#d3cce3"
 
     font.family: "Microsoft YaHei UI"
     palette.window: paletteCanvas
@@ -68,6 +69,10 @@ ApplicationWindow {
     property bool showDanmaku: true
     property real danmakuOffset: 0
     property bool filtersOpen: false
+    property bool windowClosingToTray: false
+    property bool windowQuitting: false
+    property bool targetFullscreen: false
+    property string pendingRouteAfterFullscreen: ""
     readonly property bool homeDiscovery: route === "discover" && !searchActive && app.isCalendar
     readonly property bool isFullscreen: visibility === Window.FullScreen
     readonly property var coverPalettes: [["#393150", "#20192d"], ["#2e3c56", "#181e32"], ["#394b4e", "#1a292d"], ["#4a3b52", "#2a1b30"], ["#4c3d4b", "#2f1e2d"]]
@@ -75,6 +80,98 @@ ApplicationWindow {
     readonly property var sortValues: ["popularity", "score", "name"]
     readonly property var discoveryEntries: route !== "discover" ? [] : (app.catalog || [])
     readonly property bool scheduleView: homeDiscovery && app.discoveryMode === "schedule"
+
+    function hexChannel(v) {
+        const n = Math.max(0, Math.min(255, Math.round(v * 255)));
+        return (n < 16 ? "0" : "") + n.toString(16);
+    }
+
+    function svgHex(col) {
+        const c = Qt.color(col);
+        return "%23" + hexChannel(c.r) + hexChannel(c.g) + hexChannel(c.b);
+    }
+
+    function iconDataUri(name, col) {
+        const c = svgHex(col);
+        let body = "";
+        switch (name) {
+        case "play":
+            body = "<path fill='" + c + "' d='M8.1 5.45C7.17 4.9 6 5.57 6 6.65V17.35C6 18.43 7.17 19.1 8.1 18.55L17.45 13.2C18.38 12.66 18.38 11.34 17.45 10.8L8.1 5.45Z'/>";
+            break;
+        case "pause":
+            body = "<rect x='6' y='5' width='4.2' height='14' rx='1.5' fill='" + c + "'/><rect x='13.8' y='5' width='4.2' height='14' rx='1.5' fill='" + c + "'/>";
+            break;
+        case "fullscreen":
+            body = "<path fill='none' stroke='" + c + "' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4H18.5A1.5 1.5 0 0 1 20 5.5V9M20 15V18.5A1.5 1.5 0 0 1 18.5 20H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15'/>";
+            break;
+        case "exit-fullscreen":
+            body = "<path fill='none' stroke='" + c + "' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M9 4V7.5A1.5 1.5 0 0 1 7.5 9H4M20 9H16.5A1.5 1.5 0 0 1 15 7.5V4M15 20V16.5A1.5 1.5 0 0 1 16.5 15H20M4 15H7.5A1.5 1.5 0 0 1 9 16.5V20'/>";
+            break;
+        case "subtitle":
+            body = "<rect x='3' y='5' width='18' height='14' rx='3' fill='none' stroke='" + c + "' stroke-width='1.9'/><path stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' d='M7 11.5H11.5M14.5 11.5H17M7 15H13.5M16 15H17'/>";
+            break;
+        case "danmaku-on":
+            body = "<rect x='3' y='5' width='18' height='14' rx='3' fill='none' stroke='" + c + "' stroke-width='1.9'/><path stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' d='M7 9.5H14M10 14.5H17M7 14.5H7.5M16.5 9.5H17'/>";
+            break;
+        case "danmaku-off":
+            body = "<rect x='3' y='5' width='18' height='14' rx='3' fill='none' stroke='" + c + "' stroke-width='1.9' opacity='0.5'/><path stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' d='M4.5 19.5L19.5 4.5'/>";
+            break;
+        case "more":
+            body = "<circle cx='5.5' cy='12' r='1.7' fill='" + c + "'/><circle cx='12' cy='12' r='1.7' fill='" + c + "'/><circle cx='18.5' cy='12' r='1.7' fill='" + c + "'/>";
+            break;
+        case "discover":
+            body = "<circle cx='12' cy='12' r='8.5' fill='none' stroke='" + c + "' stroke-width='1.9'/><path fill='" + c + "' d='M15.6 8.4L13.7 13.7L8.4 15.6L10.3 10.3Z'/>";
+            break;
+        case "following":
+            body = "<path fill='none' stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M6.5 4.5H17.5A1.5 1.5 0 0 1 19 6V19.5L12 15.5L5 19.5V6A1.5 1.5 0 0 1 6.5 4.5Z'/>";
+            break;
+        case "library":
+            body = "<rect x='3.5' y='4.5' width='17' height='15' rx='2.8' fill='none' stroke='" + c + "' stroke-width='1.9'/><path fill='" + c + "' d='M10.4 9.1C9.8 8.75 9 9.18 9 9.88V14.12C9 14.82 9.8 15.25 10.4 14.9L14.2 12.78C14.8 12.43 14.8 11.57 14.2 11.22Z'/>";
+            break;
+        case "downloads":
+            body = "<path fill='none' stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M12 4.5V14.5M8 10.8L12 14.8L16 10.8M4.5 16.5V18A1.5 1.5 0 0 0 6 19.5H18A1.5 1.5 0 0 0 19.5 18V16.5'/>";
+            break;
+        case "settings":
+            body = "<circle cx='12' cy='12' r='3.2' fill='none' stroke='" + c + "' stroke-width='1.9'/><path fill='none' stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' d='M12 3.5V5.6M12 18.4V20.5M3.5 12H5.6M18.4 12H20.5M6 6L7.5 7.5M16.5 16.5L18 18M18 6L16.5 7.5M7.5 16.5L6 18'/>";
+            break;
+        case "search":
+            body = "<circle cx='10.8' cy='10.8' r='6.2' fill='none' stroke='" + c + "' stroke-width='1.9'/><path stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' d='M15.6 15.6L20 20'/>";
+            break;
+        case "clear":
+            body = "<path stroke='" + c + "' stroke-width='2' stroke-linecap='round' d='M7 7L17 17M17 7L7 17'/>";
+            break;
+        case "back":
+            body = "<path fill='none' stroke='" + c + "' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M14.5 5.5L8 12L14.5 18.5'/>";
+            break;
+        case "refresh":
+            body = "<path fill='none' stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M19.2 12A7.2 7.2 0 1 1 17 6.8M19.5 4.5V8.3H15.7'/>";
+            break;
+        case "filter":
+            body = "<path fill='none' stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' d='M4 6.5H20M7 12H17M10 17.5H14'/>";
+            break;
+        case "chevron-down":
+            body = "<path fill='none' stroke='" + c + "' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' d='M6.5 9.5L12 15L17.5 9.5'/>";
+            break;
+        case "check":
+            body = "<path fill='none' stroke='" + c + "' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round' d='M5.5 12.5L10 17L18.5 7.5'/>";
+            break;
+        case "import":
+            body = "<path fill='none' stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='M12 15V5M8.5 8.5L12 5L15.5 8.5M4.5 15.5V18A1.5 1.5 0 0 0 6 19.5H18A1.5 1.5 0 0 0 19.5 18V15.5'/>";
+            break;
+        case "grid":
+            body = "<rect x='4' y='4' width='6.5' height='6.5' rx='1.5' fill='none' stroke='" + c + "' stroke-width='1.9'/><rect x='13.5' y='4' width='6.5' height='6.5' rx='1.5' fill='none' stroke='" + c + "' stroke-width='1.9'/><rect x='4' y='13.5' width='6.5' height='6.5' rx='1.5' fill='none' stroke='" + c + "' stroke-width='1.9'/><rect x='13.5' y='13.5' width='6.5' height='6.5' rx='1.5' fill='none' stroke='" + c + "' stroke-width='1.9'/>";
+            break;
+        case "calendar":
+            body = "<rect x='4' y='5.5' width='16' height='14.5' rx='2.5' fill='none' stroke='" + c + "' stroke-width='1.9'/><path stroke='" + c + "' stroke-width='1.9' stroke-linecap='round' d='M8 3.5V6.5M16 3.5V6.5M4 10H20'/>";
+            break;
+        case "star":
+            body = "<path fill='" + c + "' d='M12 3.5L14.55 8.66L20.25 9.49L16.12 13.51L17.1 19.19L12 16.51L6.9 19.19L7.88 13.51L3.75 9.49L9.45 8.66Z'/>";
+            break;
+        default:
+            return "";
+        }
+        return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>" + body + "</svg>";
+    }
 
     function coverUrl(artwork, prefetch) {
         const prefix = "image://covers/";
@@ -142,13 +239,172 @@ ApplicationWindow {
         }).length + (options.patternMode > 0 && options.pattern.length > 0 ? 1 : 0);
     }
 
+    function requestQuit() {
+        if (smokeMode || windowQuitting) {
+            app.quit();
+            return;
+        }
+        windowQuitting = true;
+        windowQuitAnim.restart();
+    }
+
     onClosing: function (close) {
+        if (smokeMode || windowQuitting) {
+            close.accepted = true;
+            return;
+        }
+        if (app.canSuspendWindow()) {
+            close.accepted = false;
+            if (!windowClosingToTray) {
+                windowClosingToTray = true;
+                windowSuspendAnim.restart();
+            }
+            return;
+        }
         close.accepted = !app.suspendWindow();
     }
 
+    onVisibleChanged: {
+        if (visible && !smokeMode && !windowClosingToTray && !windowQuitting && !windowEnterAnim.running && opacity < 0.99)
+            windowEnterAnim.restart();
+    }
+
     Component.onCompleted: {
-        if (!smokeMode && (!app.catalog || app.catalog.length === 0) && !app.loading)
-            app.showCalendar();
+        if (!smokeMode) {
+            windowEnterAnim.restart();
+            if ((!app.catalog || app.catalog.length === 0) && !app.loading)
+                app.showCalendar();
+        }
+    }
+
+    ParallelAnimation {
+        id: windowEnterAnim
+        NumberAnimation {
+            target: shell
+            property: "opacity"
+            from: 0
+            to: 1
+            duration: 220
+            easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: rootSurface
+            property: "scale"
+            from: 0.985
+            to: 1
+            duration: 240
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    SequentialAnimation {
+        id: windowSuspendAnim
+        ParallelAnimation {
+            NumberAnimation {
+                target: shell
+                property: "opacity"
+                to: 0
+                duration: 150
+                easing.type: Easing.InCubic
+            }
+            NumberAnimation {
+                target: rootSurface
+                property: "scale"
+                to: 0.985
+                duration: 150
+                easing.type: Easing.InCubic
+            }
+        }
+        ScriptAction {
+            script: {
+                shell.windowClosingToTray = false;
+                app.suspendWindow();
+                rootSurface.scale = 1;
+            }
+        }
+    }
+
+    SequentialAnimation {
+        id: windowQuitAnim
+        ParallelAnimation {
+            NumberAnimation {
+                target: shell
+                property: "opacity"
+                to: 0
+                duration: 140
+                easing.type: Easing.InCubic
+            }
+            NumberAnimation {
+                target: rootSurface
+                property: "scale"
+                to: 0.985
+                duration: 140
+                easing.type: Easing.InCubic
+            }
+        }
+        ScriptAction {
+            script: app.quit()
+        }
+    }
+
+    SequentialAnimation {
+        id: fullscreenTransition
+        ParallelAnimation {
+            NumberAnimation {
+                target: fullscreenVeil
+                property: "opacity"
+                to: 0.78
+                duration: 115
+                easing.type: Easing.InQuad
+            }
+            NumberAnimation {
+                target: rootSurface
+                property: "scale"
+                to: 0.988
+                duration: 115
+                easing.type: Easing.InQuad
+            }
+        }
+        ScriptAction {
+            script: {
+                if (shell.targetFullscreen)
+                    shell.showFullScreen();
+                else
+                    shell.showNormal();
+                if (shell.pendingRouteAfterFullscreen.length > 0) {
+                    shell.route = shell.pendingRouteAfterFullscreen;
+                    shell.pendingRouteAfterFullscreen = "";
+                }
+            }
+        }
+        PauseAnimation { duration: 40 }
+        ParallelAnimation {
+            NumberAnimation {
+                target: fullscreenVeil
+                property: "opacity"
+                to: 0
+                duration: 210
+                easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: rootSurface
+                property: "scale"
+                to: 1
+                duration: 210
+                easing.type: Easing.OutCubic
+            }
+        }
+    }
+
+    Connections {
+        target: app
+        function onWindowRevealed() {
+            shell.windowClosingToTray = false;
+            if (!smokeMode)
+                windowEnterAnim.restart();
+            else
+                shell.opacity = 1;
+        }
     }
 
     Connections {
@@ -186,9 +442,18 @@ ApplicationWindow {
         if (routeName === route)
             return;
         if (route === "player") {
-            if (isFullscreen)
-                showNormal();
             playback.paused = true;
+            if (isFullscreen) {
+                if (smokeMode) {
+                    showNormal();
+                    route = routeName;
+                } else {
+                    targetFullscreen = false;
+                    pendingRouteAfterFullscreen = routeName;
+                    fullscreenTransition.restart();
+                }
+                return;
+            }
         }
         route = routeName;
     }
@@ -235,13 +500,27 @@ ApplicationWindow {
         app.showCalendar();
     }
 
+    function setFullscreenMode(enter) {
+        if (enter && route !== "player")
+            return;
+        if (enter === isFullscreen || fullscreenTransition.running)
+            return;
+        if (smokeMode) {
+            if (enter)
+                showFullScreen();
+            else
+                showNormal();
+            return;
+        }
+        targetFullscreen = enter;
+        pendingRouteAfterFullscreen = "";
+        fullscreenTransition.restart();
+    }
+
     function toggleFullscreen() {
         if (route !== "player")
             return;
-        if (isFullscreen)
-            showNormal();
-        else
-            showFullScreen();
+        setFullscreenMode(!isFullscreen);
     }
 
     function timeLabel(seconds) {
@@ -302,10 +581,75 @@ ApplicationWindow {
         return name || "";
     }
 
+    component VectorIcon: Item {
+        id: vecIcon
+        property string name: ""
+        property color tint: shell.paletteText
+        property real iconSize: 18
+        implicitWidth: iconSize
+        implicitHeight: iconSize
+        width: iconSize
+        height: iconSize
+        Image {
+            anchors.fill: parent
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            mipmap: true
+            sourceSize.width: Math.max(16, Math.round(vecIcon.iconSize * Screen.devicePixelRatio * 2))
+            sourceSize.height: Math.max(16, Math.round(vecIcon.iconSize * Screen.devicePixelRatio * 2))
+            source: vecIcon.name ? shell.iconDataUri(vecIcon.name, vecIcon.tint) : ""
+        }
+    }
+
+    component RoutePane: Item {
+        id: routePane
+        property bool active: false
+        anchors.fill: parent
+        visible: active || opacity > 0.01
+        enabled: active
+        opacity: active ? 1 : 0
+        property real slideY: active ? 0 : 10
+        transform: Translate { y: routePane.slideY }
+        Behavior on opacity {
+            enabled: !smokeMode
+            NumberAnimation { duration: 185; easing.type: Easing.OutCubic }
+        }
+        Behavior on slideY {
+            enabled: !smokeMode
+            NumberAnimation { duration: 210; easing.type: Easing.OutCubic }
+        }
+    }
+
     component Caption: Label {
         color: shell.paletteMuted
         font.pixelSize: 12
         elide: Text.ElideRight
+    }
+
+    component ModernSwitch: Switch {
+        id: sw
+        implicitWidth: 44
+        implicitHeight: 24
+        indicator: Rectangle {
+            implicitWidth: 44
+            implicitHeight: 24
+            x: sw.leftPadding
+            y: parent.height / 2 - height / 2
+            radius: 12
+            color: sw.checked ? shell.paletteAccent : shell.paletteTrack
+            border.color: sw.activeFocus ? shell.paletteAccent : "transparent"
+            border.width: 1
+            Behavior on color { ColorAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            Rectangle {
+                x: sw.checked ? parent.width - width - 3 : 3
+                anchors.verticalCenter: parent.verticalCenter
+                width: 18
+                height: 18
+                radius: 9
+                color: sw.checked ? shell.paletteOnAccent : "#ffffff"
+                Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            }
+        }
     }
 
     component ScoreStars: RowLayout {
@@ -328,24 +672,25 @@ ApplicationWindow {
                     id: star
                     required property int index
                     readonly property real fill: Math.min(1, Math.max(0, (ratingStars.halfStars - index * 2) / 2))
-                    width: outline.implicitWidth
-                    height: outline.implicitHeight
+                    width: 17
+                    height: 17
 
-                    Text {
-                        id: outline
-                        text: "★"
-                        font.pixelSize: 17
-                        color: shell.paletteTrack
+                    VectorIcon {
+                        anchors.fill: parent
+                        name: "star"
+                        tint: shell.paletteTrack
+                        iconSize: 17
                     }
                     Item {
                         width: star.width * star.fill
                         height: star.height
                         clip: true
-                        Text {
+                        VectorIcon {
                             width: star.width
-                            text: outline.text
-                            font: outline.font
-                            color: shell.paletteScore
+                            height: star.height
+                            name: "star"
+                            tint: shell.paletteScore
+                            iconSize: 17
                         }
                     }
                 }
@@ -364,6 +709,8 @@ ApplicationWindow {
         id: control
         property bool primary: false
         property bool quiet: false
+        property string iconName: ""
+        property real iconSize: 15
         implicitHeight: 36
         leftPadding: 13
         rightPadding: 13
@@ -371,19 +718,39 @@ ApplicationWindow {
         font.pixelSize: 13
         font.bold: primary
         opacity: enabled ? 1 : 0.42
-        contentItem: Text {
-            text: control.text
-            color: control.primary ? shell.paletteOnAccent : shell.paletteText
-            font: control.font
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
+        scale: down ? 0.97 : 1.0
+        Behavior on scale { NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 140 } }
+        contentItem: Row {
+            spacing: control.iconName.length > 0 && control.text.length > 0 ? 6 : 0
+            anchors.centerIn: parent
+            VectorIcon {
+                visible: control.iconName.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                name: control.iconName
+                tint: control.primary ? shell.paletteOnAccent : shell.paletteText
+                iconSize: control.iconSize
+            }
+            Text {
+                visible: control.text.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                text: control.text
+                color: control.primary ? shell.paletteOnAccent : shell.paletteText
+                font: control.font
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
         }
         background: Rectangle {
-            radius: 6
-            color: control.primary ? (control.down ? Qt.darker(shell.paletteAccent, 1.12) : control.hovered ? Qt.lighter(shell.paletteAccent, 1.1) : shell.paletteAccent) : (control.down ? shell.paletteSelected : control.hovered ? shell.paletteRaised : control.quiet ? "transparent" : shell.palettePanel)
+            radius: 8
+            color: control.primary
+                ? (control.down ? Qt.darker(shell.paletteAccent, 1.12) : control.hovered ? Qt.lighter(shell.paletteAccent, 1.08) : shell.paletteAccent)
+                : (control.down ? shell.paletteSelected : control.hovered ? shell.paletteRaised : control.quiet ? "transparent" : shell.palettePanel)
             border.color: control.activeFocus ? shell.paletteAccent : control.primary || control.quiet ? "transparent" : shell.paletteStroke
             border.width: 1
+            Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+            Behavior on border.color { ColorAnimation { duration: 130 } }
         }
     }
 
@@ -392,25 +759,89 @@ ApplicationWindow {
         implicitHeight: 36
         font.pixelSize: 12
         contentItem: Text {
-            leftPadding: 10
-            rightPadding: 26
+            leftPadding: 11
+            rightPadding: 28
             text: selector.displayText
             color: selector.enabled ? shell.paletteText : shell.paletteFaint
             font: selector.font
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
-        indicator: Label {
-            x: selector.width - width - 10
+        indicator: VectorIcon {
+            x: selector.width - width - 9
             y: (selector.height - height) / 2
-            text: "⌄"
-            color: selector.activeFocus ? shell.paletteAccent : shell.paletteMuted
-            font.pixelSize: 13
+            name: "chevron-down"
+            tint: selector.activeFocus || selector.popup.visible ? shell.paletteAccent : shell.paletteMuted
+            iconSize: 14
+            rotation: selector.popup.visible ? 180 : 0
+            Behavior on rotation { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
         }
         background: Rectangle {
-            radius: 6
+            radius: 8
             color: selector.hovered || selector.popup.visible ? shell.paletteRaised : shell.palettePanel
-            border.color: selector.activeFocus ? shell.paletteAccent : shell.paletteStroke
+            border.color: selector.activeFocus || selector.popup.visible ? shell.paletteAccent : shell.paletteStroke
+            border.width: 1
+            Behavior on color { ColorAnimation { duration: 130 } }
+            Behavior on border.color { ColorAnimation { duration: 130 } }
+        }
+        delegate: ItemDelegate {
+            id: comboOption
+            required property var modelData
+            required property int index
+            width: selector.width - 8
+            height: 34
+            highlighted: selector.highlightedIndex === index
+            contentItem: RowLayout {
+                spacing: 6
+                Text {
+                    Layout.fillWidth: true
+                    text: comboOption.modelData
+                    color: selector.currentIndex === comboOption.index ? shell.paletteAccent : shell.paletteText
+                    font.pixelSize: 12
+                    font.bold: selector.currentIndex === comboOption.index
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                }
+                VectorIcon {
+                    visible: selector.currentIndex === comboOption.index
+                    name: "check"
+                    tint: shell.paletteAccent
+                    iconSize: 13
+                }
+            }
+            background: Rectangle {
+                radius: 6
+                color: comboOption.highlighted || comboOption.hovered ? shell.paletteRaised : "transparent"
+                Behavior on color { ColorAnimation { duration: 100 } }
+            }
+        }
+        popup: Popup {
+            y: selector.height + 4
+            width: selector.width
+            implicitHeight: contentItem.implicitHeight + 8
+            padding: 4
+            enter: Transition {
+                ParallelAnimation {
+                    NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140; easing.type: Easing.OutCubic }
+                    NumberAnimation { property: "y"; from: selector.height - 2; to: selector.height + 4; duration: 150; easing.type: Easing.OutCubic }
+                }
+            }
+            exit: Transition {
+                NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.InCubic }
+            }
+            contentItem: ListView {
+                clip: true
+                implicitHeight: contentHeight
+                model: selector.popup.visible ? selector.delegateModel : null
+                currentIndex: selector.highlightedIndex
+                spacing: 2
+            }
+            background: Rectangle {
+                radius: 9
+                color: shell.paletteSidebar
+                border.color: shell.paletteStroke
+                border.width: 1
+            }
         }
     }
 
@@ -422,46 +853,85 @@ ApplicationWindow {
         text: facetName
         checked: shell.filterValues()[facetKey] === 1
         Accessible.name: facetName + "筛选"
+        padding: 4
+        spacing: 7
+        indicator: Rectangle {
+            implicitWidth: 18
+            implicitHeight: 18
+            x: facetChoice.leftPadding
+            y: parent.height / 2 - height / 2
+            radius: 5
+            color: facetChoice.checked ? shell.paletteAccent : facetChoice.hovered ? shell.paletteRaised : shell.palettePanel
+            border.color: facetChoice.checked || facetChoice.activeFocus ? shell.paletteAccent : shell.paletteStroke
+            border.width: 1
+            Behavior on color { ColorAnimation { duration: 130 } }
+            Behavior on border.color { ColorAnimation { duration: 130 } }
+            VectorIcon {
+                anchors.centerIn: parent
+                name: "check"
+                tint: shell.paletteOnAccent
+                iconSize: 12
+                opacity: facetChoice.checked ? 1 : 0
+                scale: facetChoice.checked ? 1 : 0.6
+                Behavior on opacity { NumberAnimation { duration: 120 } }
+                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+            }
+        }
+        contentItem: Text {
+            text: facetChoice.text
+            font.pixelSize: 13
+            color: facetChoice.checked ? shell.paletteText : shell.paletteMuted
+            verticalAlignment: Text.AlignVCenter
+            leftPadding: facetChoice.indicator.width + facetChoice.spacing
+        }
         onToggled: shell.setFacet(facetKey, checked)
     }
 
     component NavigationItem: Button {
         id: nav
-        required property string iconText
+        required property string iconName
         required property string routeName
         readonly property bool selected: shell.route === routeName || (shell.route === "detail" && shell.detailOrigin === routeName)
-        implicitHeight: 44
-        leftPadding: 12
-        rightPadding: 9
+        implicitHeight: 42
+        leftPadding: 13
+        rightPadding: 10
         focusPolicy: Qt.TabFocus
+        scale: down ? 0.98 : 1.0
+        Behavior on scale { NumberAnimation { duration: 90 } }
         background: Rectangle {
             color: nav.selected ? shell.paletteSelected : nav.hovered ? shell.paletteRaised : "transparent"
-            radius: 7
+            radius: 9
             border.color: nav.activeFocus ? shell.paletteAccent : "transparent"
+            Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
             Rectangle {
-                visible: nav.selected
                 width: 3
-                height: 20
-                radius: 1
+                height: nav.selected ? 18 : 0
+                radius: 2
+                anchors.left: parent.left
+                anchors.leftMargin: 2
                 anchors.verticalCenter: parent.verticalCenter
                 color: shell.paletteAccent
+                opacity: nav.selected ? 1 : 0
+                Behavior on height { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+                Behavior on opacity { NumberAnimation { duration: 150 } }
             }
         }
         contentItem: RowLayout {
             spacing: 11
-            Label {
-                Layout.preferredWidth: 20
-                text: nav.iconText
-                color: nav.selected ? shell.paletteAccent : shell.paletteFaint
-                font.pixelSize: 17
-                horizontalAlignment: Text.AlignHCenter
+            VectorIcon {
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+                name: nav.iconName
+                tint: nav.selected ? shell.paletteAccent : nav.hovered ? shell.paletteText : shell.paletteFaint
+                iconSize: 18
             }
             Label {
                 Layout.fillWidth: true
                 text: nav.text
                 font.pixelSize: 14
                 font.bold: nav.selected
-                color: nav.selected ? shell.paletteText : shell.paletteMuted
+                color: nav.selected ? shell.paletteText : nav.hovered ? shell.paletteText : shell.paletteMuted
+                Behavior on color { ColorAnimation { duration: 130 } }
             }
         }
         onClicked: shell.go(routeName)
@@ -475,7 +945,7 @@ ApplicationWindow {
         property bool prefetchArtwork: false
         readonly property bool maskArtwork: GraphicsInfo.api !== GraphicsInfo.Software
         readonly property int coverTone: caption.length > 0 ? (caption.length + caption.charCodeAt(0)) % shell.coverPalettes.length : 0
-        radius: 7
+        radius: 9
         color: "#252237"
         border.width: visibleFrame ? 1 : 0
         border.color: shell.paletteStroke
@@ -494,7 +964,7 @@ ApplicationWindow {
             visible: cover.status !== Image.Ready
             width: parent.width - 20
             anchors.centerIn: parent
-            text: poster.caption || "▶"
+            text: poster.caption || "Anime"
             textFormat: Text.PlainText
             color: "#b8aed0"
             font.pixelSize: parent.width < 100 ? 11 : 15
@@ -527,7 +997,7 @@ ApplicationWindow {
         id: posterMask
         width: 160
         height: 218
-        radius: 7
+        radius: 9
         color: "#ffffff"
         visible: false
         layer.enabled: true
@@ -540,15 +1010,18 @@ ApplicationWindow {
         property bool prefetchArtwork: false
         property bool compact: false
         property string secondaryText: entry.state || shell.weekdayLabel(entry)
-        implicitHeight: Math.round(width * 1.36) + (compact ? 35 : 62)
+        implicitHeight: Math.round(width * 1.36) + (compact ? 36 : 62)
         padding: 0
         focusPolicy: Qt.TabFocus
         Accessible.name: entry.title || "番剧详情"
+        scale: down ? 0.98 : hovered ? 1.016 : 1.0
+        Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
         background: Rectangle {
-            radius: 8
+            radius: 10
             color: card.hovered ? shell.paletteRaised : "transparent"
             border.width: card.activeFocus ? 1 : 0
             border.color: shell.paletteAccent
+            Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
         }
         contentItem: ColumnLayout {
             spacing: 0
@@ -563,17 +1036,29 @@ ApplicationWindow {
                     anchors.top: parent.top
                     anchors.left: parent.left
                     anchors.margins: 8
-                    width: rating.implicitWidth + 14
-                    height: 24
-                    color: "#e3181625"
-                    radius: 4
-                    Label {
-                        id: rating
+                    width: scorePillRow.implicitWidth + 12
+                    height: 23
+                    color: "#dc151323"
+                    radius: 6
+                    border.width: 1
+                    border.color: "#28ffffff"
+                    Row {
+                        id: scorePillRow
                         anchors.centerIn: parent
-                        text: Number(card.entry.score).toFixed(1)
-                        color: "#fff5cf"
-                        font.pixelSize: 11
-                        font.bold: true
+                        spacing: 3
+                        VectorIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "star"
+                            tint: "#f4d47c"
+                            iconSize: 11
+                        }
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: Number(card.entry.score).toFixed(1)
+                            color: "#fff5cf"
+                            font.pixelSize: 11
+                            font.bold: true
+                        }
                     }
                 }
             }
@@ -582,8 +1067,8 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true
-                Layout.leftMargin: 3
-                Layout.rightMargin: 3
+                Layout.leftMargin: 4
+                Layout.rightMargin: 4
                 text: card.entry.title || "未命名作品"
                 textFormat: Text.PlainText
                 color: shell.paletteText
@@ -593,8 +1078,8 @@ ApplicationWindow {
             }
             Caption {
                 Layout.fillWidth: true
-                Layout.leftMargin: 3
-                Layout.rightMargin: 3
+                Layout.leftMargin: 4
+                Layout.rightMargin: 4
                 text: card.secondaryText
                 visible: text.length > 0
             }
@@ -614,7 +1099,7 @@ ApplicationWindow {
         required property real viewportHeight
         property bool showWeekday: true
         columnSpacing: 15
-        rowSpacing: 8
+        rowSpacing: 10
         columns: Math.min(7, Math.max(2, Math.floor((shelfWidth + columnSpacing) / 158)))
         readonly property real cardWidth: Math.floor((shelfWidth - (columns - 1) * columnSpacing) / columns)
         Repeater {
@@ -640,26 +1125,33 @@ ApplicationWindow {
         id: emptyState
         property string heading: ""
         property string message: ""
-        property string iconText: "◌"
-        radius: 11
+        property string iconName: "discover"
+        radius: 12
         implicitHeight: 220
         color: shell.paletteSidebar
         border.color: shell.paletteStroke
         ColumnLayout {
             anchors.centerIn: parent
             width: Math.min(parent.width - 30, 430)
-            spacing: 8
-            Label {
+            spacing: 10
+            Rectangle {
                 Layout.alignment: Qt.AlignHCenter
-                text: emptyState.iconText
-                color: shell.paletteAccent
-                font.pixelSize: 29
+                width: 52
+                height: 52
+                radius: 14
+                color: shell.paletteSelected
+                VectorIcon {
+                    anchors.centerIn: parent
+                    name: emptyState.iconName
+                    tint: shell.paletteAccent
+                    iconSize: 24
+                }
             }
             Label {
                 Layout.fillWidth: true
                 text: emptyState.heading
                 color: shell.paletteText
-                font.pixelSize: 19
+                font.pixelSize: 18
                 font.bold: true
                 horizontalAlignment: Text.AlignHCenter
             }
@@ -675,37 +1167,104 @@ ApplicationWindow {
 
     component VideoControl: Button {
         id: overlayButton
-        implicitHeight: 31
-        leftPadding: 7
-        rightPadding: 7
+        property string iconName: ""
+        property real iconSize: 18
+        property bool activeHighlight: false
+        property color contentTint: activeHighlight ? "#c8b8ff" : "#ffffff"
+        implicitHeight: 34
+        implicitWidth: text.length === 0 ? 36 : implicitContentWidth + leftPadding + rightPadding
+        leftPadding: text.length === 0 ? 8 : 10
+        rightPadding: text.length === 0 ? 8 : 10
         font.pixelSize: 13
-        opacity: enabled ? 1 : 0.48
-        contentItem: Text {
-            text: overlayButton.text
-            font: overlayButton.font
-            color: "#ffffff"
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
+        font.weight: activeHighlight ? Font.DemiBold : Font.Medium
+        opacity: enabled ? 1 : 0.45
+        scale: down ? 0.92 : 1.0
+        Behavior on scale { NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 130 } }
+        contentItem: Row {
+            spacing: overlayButton.iconName.length > 0 && overlayButton.text.length > 0 ? 5 : 0
+            anchors.centerIn: parent
+            VectorIcon {
+                visible: overlayButton.iconName.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                name: overlayButton.iconName
+                tint: overlayButton.contentTint
+                iconSize: overlayButton.iconSize
+            }
+            Text {
+                visible: overlayButton.text.length > 0
+                anchors.verticalCenter: parent.verticalCenter
+                text: overlayButton.text
+                font: overlayButton.font
+                color: overlayButton.contentTint
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
         }
         background: Rectangle {
-            radius: 5
-            color: overlayButton.pressed ? "#70ffffff" : overlayButton.hovered || overlayButton.activeFocus ? "#38ffffff" : "transparent"
+            radius: 8
+            color: overlayButton.down
+                ? "#48ffffff"
+                : overlayButton.hovered || overlayButton.activeFocus
+                    ? "#29ffffff"
+                    : overlayButton.activeHighlight ? "#1cb6a4ff" : "transparent"
+            Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
         }
     }
 
     component ProgressSlider: Slider {
         id: rail
+        property bool railHovered: railHoverHandler.hovered
+        readonly property bool expanded: railHovered || pressed
+        readonly property real hoverFraction: rail.availableWidth > 0
+            ? Math.max(0, Math.min(1, (railHoverHandler.point.position.x - rail.leftPadding) / rail.availableWidth))
+            : 0
         implicitHeight: 28
         leftPadding: 0
         rightPadding: 0
         Accessible.name: "播放进度"
+
+        HoverHandler { id: railHoverHandler }
+
+        Rectangle {
+            id: hoverTooltip
+            visible: opacity > 0.01
+            opacity: rail.enabled && (rail.railHovered || rail.pressed) ? 1 : 0
+            y: -height - 4
+            x: Math.max(0, Math.min(rail.width - width,
+                (rail.pressed ? rail.visualPosition : rail.hoverFraction) * rail.width - width / 2))
+            width: hoverTimeText.implicitWidth + 14
+            height: 24
+            radius: 6
+            color: "#e6171624"
+            border.width: 1
+            border.color: "#2bffffff"
+            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            Text {
+                id: hoverTimeText
+                anchors.centerIn: parent
+                color: "#ffffff"
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                text: shell.timeLabel((rail.pressed ? rail.visualPosition : rail.hoverFraction) * rail.to)
+            }
+        }
+
         background: Rectangle {
             x: rail.leftPadding
             y: rail.topPadding + (rail.availableHeight - height) / 2
             width: rail.availableWidth
-            height: 4
-            radius: 2
-            color: "#70ffffff"
+            height: rail.expanded ? 6 : 4
+            radius: height / 2
+            color: "#4dffffff"
+            Behavior on height { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+            Rectangle {
+                visible: rail.enabled && rail.railHovered && !rail.pressed
+                width: rail.hoverFraction * parent.width
+                height: parent.height
+                radius: parent.radius
+                color: "#38ffffff"
+            }
             Rectangle {
                 width: rail.visualPosition * parent.width
                 height: parent.height
@@ -713,25 +1272,29 @@ ApplicationWindow {
                 color: "#b6a4ff"
             }
         }
-        handle: Rectangle {
+        handle: Item {
             x: rail.leftPadding + rail.visualPosition * (rail.availableWidth - width)
             y: rail.topPadding + (rail.availableHeight - height) / 2
-            width: 12
-            height: 12
-            radius: 6
-            color: "#ded4ff"
-            border.width: rail.activeFocus ? 1 : 0
-            border.color: "white"
-        }
-    }
-
-    FileDialog {
-        id: movieDialog
-        title: "打开本地视频"
-        nameFilters: ["视频文件 (*.mkv *.mp4 *.webm *.mov *.avi *.ts *.m2ts *.m4v *.flv *.wmv *.mpg *.mpeg *.ogv *.asf)", "全部文件 (*)"]
-        onAccepted: {
-            app.openLocal(selectedFile);
-            shell.enterPlayer();
+            width: 16
+            height: 16
+            Rectangle {
+                anchors.centerIn: parent
+                width: rail.expanded ? 16 : 0
+                height: width
+                radius: width / 2
+                color: "#45b6a4ff"
+                Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                width: rail.expanded ? 12 : 9
+                height: width
+                radius: width / 2
+                color: "#ffffff"
+                border.width: rail.activeFocus ? 1.5 : 0
+                border.color: "#b6a4ff"
+                Behavior on width { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            }
         }
     }
 
@@ -753,10 +1316,6 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: "Ctrl+O"
-        onActivated: movieDialog.open()
-    }
-    Shortcut {
         sequence: "Ctrl+F"
         enabled: !shell.isFullscreen
         onActivated: {
@@ -767,7 +1326,10 @@ ApplicationWindow {
     Shortcut {
         sequence: "Space"
         enabled: shell.route === "player" && !searchField.activeFocus
-        onActivated: playback.togglePause()
+        onActivated: {
+            playback.togglePause();
+            screen.triggerPlaybackPulse();
+        }
     }
     Shortcut {
         sequence: "Left"
@@ -787,20 +1349,22 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         enabled: shell.isFullscreen
-        onActivated: shell.showNormal()
+        onActivated: shell.setFullscreenMode(false)
     }
 
     Rectangle {
+        id: rootSurface
         objectName: "animePlayerSurface"
         anchors.fill: parent
         color: shell.paletteCanvas
+        transformOrigin: Item.Center
         RowLayout {
             anchors.fill: parent
             spacing: 0
 
             Rectangle {
                 id: sidebar
-                Layout.preferredWidth: 192
+                Layout.preferredWidth: 196
                 Layout.fillHeight: true
                 visible: !shell.isFullscreen
                 color: shell.paletteSidebar
@@ -823,18 +1387,18 @@ ApplicationWindow {
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.leftMargin: 6
-                        Layout.bottomMargin: 27
+                        Layout.bottomMargin: 26
                         spacing: 10
                         Rectangle {
-                            implicitWidth: 35
-                            implicitHeight: 35
-                            radius: 8
+                            implicitWidth: 36
+                            implicitHeight: 36
+                            radius: 10
                             color: shell.paletteAccent
-                            Label {
+                            VectorIcon {
                                 anchors.centerIn: parent
-                                text: "▶"
-                                color: shell.paletteOnAccent
-                                font.pixelSize: 17
+                                name: "play"
+                                tint: shell.paletteOnAccent
+                                iconSize: 18
                             }
                         }
                         Label {
@@ -847,25 +1411,25 @@ ApplicationWindow {
                     NavigationItem {
                         Layout.fillWidth: true
                         text: "发现"
-                        iconText: "◈"
+                        iconName: "discover"
                         routeName: "discover"
                     }
                     NavigationItem {
                         Layout.fillWidth: true
                         text: "追番"
-                        iconText: "▤"
+                        iconName: "following"
                         routeName: "following"
                     }
                     NavigationItem {
                         Layout.fillWidth: true
                         text: "片库"
-                        iconText: "▣"
+                        iconName: "library"
                         routeName: "library"
                     }
                     NavigationItem {
                         Layout.fillWidth: true
                         text: "下载"
-                        iconText: "↓"
+                        iconName: "downloads"
                         routeName: "downloads"
                     }
                     Item {
@@ -874,7 +1438,7 @@ ApplicationWindow {
                     NavigationItem {
                         Layout.fillWidth: true
                         text: "设置"
-                        iconText: "≡"
+                        iconName: "settings"
                         routeName: "settings"
                     }
                 }
@@ -900,37 +1464,72 @@ ApplicationWindow {
                         anchors.fill: parent
                         anchors.leftMargin: 30
                         anchors.rightMargin: 30
-                        spacing: 12
+                        spacing: 10
 
                         TextField {
                             id: searchField
-                            Layout.preferredWidth: Math.min(420, parent.width * 0.68)
+                            Layout.preferredWidth: Math.min(440, parent.width * 0.72)
                             implicitHeight: 39
-                            placeholderText: "搜索番剧"
+                            placeholderText: "搜索番剧（支持中文名 / 日文原名）"
                             placeholderTextColor: shell.paletteFaint
                             color: shell.paletteText
                             font.pixelSize: 13
-                            leftPadding: 15
-                            rightPadding: 15
+                            leftPadding: 38
+                            rightPadding: searchField.text.length > 0 ? 34 : 14
                             selectByMouse: true
                             onAccepted: shell.performSearch()
+                            VectorIcon {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "search"
+                                tint: searchField.activeFocus ? shell.paletteAccent : shell.paletteFaint
+                                iconSize: 16
+                            }
+                            Button {
+                                id: clearSearchBtn
+                                visible: searchField.text.length > 0
+                                anchors.right: parent.right
+                                anchors.rightMargin: 6
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 24
+                                height: 24
+                                focusPolicy: Qt.NoFocus
+                                Accessible.name: "清空搜索"
+                                contentItem: VectorIcon {
+                                    anchors.centerIn: parent
+                                    name: "clear"
+                                    tint: shell.paletteMuted
+                                    iconSize: 13
+                                }
+                                background: Rectangle {
+                                    radius: 12
+                                    color: clearSearchBtn.hovered ? shell.paletteRaised : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 120 } }
+                                }
+                                onClicked: {
+                                    searchField.clear();
+                                    if (shell.searchActive)
+                                        shell.resetSearch();
+                                }
+                            }
                             background: Rectangle {
                                 color: shell.paletteSidebar
                                 border.color: searchField.activeFocus ? shell.paletteAccent : shell.paletteStroke
-                                radius: 7
+                                border.width: 1
+                                radius: 9
+                                Behavior on border.color { ColorAnimation { duration: 140 } }
                             }
                         }
 
                         Action {
                             text: "搜索"
+                            iconName: "search"
+                            iconSize: 14
                             onClicked: shell.performSearch()
                         }
                         Item {
                             Layout.fillWidth: true
-                        }
-                        Action {
-                            text: "打开视频"
-                            onClicked: movieDialog.open()
                         }
                     }
                 }
@@ -939,1496 +1538,2325 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
 
-                    ScrollView {
-                        id: browseScroll
-                        anchors.fill: parent
-                        visible: shell.route === "discover" || shell.route === "following"
-                        clip: true
-                        contentWidth: availableWidth
-                        contentHeight: browseColumn.implicitHeight
-                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                        readonly property real viewportTop: contentItem ? contentItem.contentY || 0 : 0
-                        readonly property real shelfWidth: Math.max(260, availableWidth - 60)
-                        readonly property var followed: visible && shell.route === "following" ? app.follows : []
-                        readonly property var featuredCards: visible && shell.homeDiscovery ? app.featured || [] : []
+                    RoutePane {
+                        id: browsePane
+                        active: shell.route === "discover" || shell.route === "following"
 
-                        ColumnLayout {
-                            id: browseColumn
-                            width: browseScroll.availableWidth
-                            spacing: 14
-
-                            Item {
-                                Layout.preferredHeight: 11
+                        Connections {
+                            target: shell
+                            function onRouteChanged() {
+                                if (!smokeMode && (shell.route === "discover" || shell.route === "following"))
+                                    browseTabPulse.restart();
                             }
+                        }
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: shell.route === "following" ? "我的追番" : shell.searchActive ? "搜索结果" : "发现"
-                                    color: shell.paletteText
-                                    font.bold: true
-                                    font.pixelSize: 26
-                                }
-                                Action {
-                                    visible: shell.route === "discover" && shell.searchActive
-                                    text: "返回新番"
-                                    quiet: true
-                                    onClicked: shell.resetSearch()
-                                }
-                                Action {
-                                    visible: shell.route === "following" || !shell.searchActive
-                                    text: shell.route === "following" ? "检查更新" : "刷新"
-                                    onClicked: {
-                                        if (shell.route === "following")
-                                            app.refresh();
-                                        else
-                                            app.showCalendar();
-                                    }
-                                }
-                            }
+                        ParallelAnimation {
+                            id: browseTabPulse
+                            NumberAnimation { target: browseColumn; property: "opacity"; from: 0.55; to: 1; duration: 180; easing.type: Easing.OutCubic }
+                            NumberAnimation { target: browseColumn; property: "y"; from: 8; to: 0; duration: 190; easing.type: Easing.OutCubic }
+                        }
 
-                            Rectangle {
-                                id: featuredPanel
-                                objectName: "discoveryFeatured"
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                Layout.preferredHeight: featuredContent.implicitHeight + 26
-                                visible: shell.homeDiscovery
-                                radius: 10
-                                color: shell.darkTheme ? "#211d2d" : shell.palettePanel
-                                border.color: shell.darkTheme ? "#3a304a" : shell.paletteStroke
-
-                                ColumnLayout {
-                                    id: featuredContent
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.top: parent.top
-                                    anchors.leftMargin: 13
-                                    anchors.rightMargin: 13
-                                    anchors.topMargin: 13
-                                    spacing: 8
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 5
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: "注目动画"
-                                            color: shell.paletteText
-                                            font.bold: true
-                                            font.pixelSize: 17
-                                        }
-                                        Action {
-                                            visible: recommendations.contentWidth > recommendations.width
-                                            text: "‹"
-                                            quiet: true
-                                            enabled: recommendations.contentX > 0
-                                            Accessible.name: "上一组注目动画"
-                                            onClicked: recommendations.contentX = Math.max(0, recommendations.contentX - recommendations.width * 0.65)
-                                        }
-                                        Action {
-                                            visible: recommendations.contentWidth > recommendations.width
-                                            text: "›"
-                                            quiet: true
-                                            enabled: recommendations.contentX + recommendations.width < recommendations.contentWidth - 1
-                                            Accessible.name: "下一组注目动画"
-                                            onClicked: recommendations.contentX = Math.min(recommendations.contentWidth - recommendations.width, recommendations.contentX + recommendations.width * 0.65)
-                                        }
-                                    }
-                                    Caption {
-                                        Layout.fillWidth: true
-                                        text: app.featuredStatus || (recommendations.count === 0 ? "暂无推荐" : "")
-                                        visible: text.length > 0
-                                    }
-                                    ListView {
-                                        id: recommendations
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 185
-                                        visible: count > 0
-                                        orientation: ListView.Horizontal
-                                        boundsBehavior: Flickable.StopAtBounds
-                                        clip: true
-                                        spacing: 10
-                                        cacheBuffer: 122
-                                        model: browseScroll.featuredCards
-                                        delegate: PosterCard {
-                                            id: recommended
-                                            required property var modelData
-                                            required property int index
-                                            readonly property real tileX: index * (width + recommendations.spacing)
-                                            readonly property real topInPage: featuredPanel.y + featuredContent.y + recommendations.y
-                                            readonly property real viewRight: recommendations.contentX + recommendations.width
-                                            readonly property bool panelVisible: topInPage + height >= browseScroll.viewportTop && topInPage <= browseScroll.viewportTop + browseScroll.height
-                                            readonly property bool panelNear: topInPage > browseScroll.viewportTop + browseScroll.height && topInPage <= browseScroll.viewportTop + browseScroll.height + height
-                                            readonly property bool horizontalVisible: tileX + width >= recommendations.contentX && tileX <= viewRight
-                                            readonly property bool horizontalNear: tileX > viewRight && tileX <= viewRight + width + recommendations.spacing
-                                            width: 110
-                                            height: implicitHeight
-                                            compact: true
-                                            secondaryText: ""
-                                            entry: modelData
-                                            loadArtwork: (panelVisible && (horizontalVisible || horizontalNear)) || (panelNear && horizontalVisible)
-                                            prefetchArtwork: !panelVisible || !horizontalVisible
-                                        }
-                                    }
-                                }
-                            }
-
-                            Label {
-                                visible: shell.homeDiscovery
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                text: "本周新番"
-                                color: shell.paletteText
-                                font.bold: true
-                                font.pixelSize: 20
-                            }
-
-                            RowLayout {
-                                visible: shell.route === "discover"
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                spacing: 8
-
-                                Rectangle {
-                                    visible: shell.homeDiscovery
-                                    implicitWidth: modeSwitch.implicitWidth + 8
-                                    implicitHeight: modeSwitch.implicitHeight + 8
-                                    radius: 8
-                                    border.color: shell.paletteStroke
-                                    color: shell.paletteSidebar
-                                    RowLayout {
-                                        id: modeSwitch
-                                        anchors.centerIn: parent
-                                        spacing: 3
-                                        Action {
-                                            objectName: "discoveryGridMode"
-                                            text: "网格模式"
-                                            primary: app.discoveryMode !== "schedule"
-                                            quiet: true
-                                            onClicked: app.setDiscoveryMode("grid")
-                                        }
-                                        Action {
-                                            objectName: "discoveryScheduleMode"
-                                            text: "追番模式"
-                                            primary: app.discoveryMode === "schedule"
-                                            quiet: true
-                                            onClicked: app.setDiscoveryMode("schedule")
-                                        }
-                                    }
-                                }
-
-                                DiscoverySelect {
-                                    objectName: "discoverySort"
-                                    Layout.preferredWidth: 115
-                                    model: ["按热度", "按评分", "按名称"]
-                                    currentIndex: Math.max(0, shell.sortValues.indexOf(app.sortMode))
-                                    Accessible.name: "番剧排序"
-                                    onActivated: function (index) {
-                                        app.setSortMode(shell.sortValues[index]);
-                                    }
-                                }
-
-                                Action {
-                                    objectName: "discoveryShowFilters"
-                                    readonly property int count: shell.activeFilterCount()
-                                    text: count > 0 ? "筛选 · " + count : "筛选"
-                                    primary: shell.filtersOpen
-                                    onClicked: shell.filtersOpen = !shell.filtersOpen
-                                }
-
-                                Item {
-                                    Layout.fillWidth: true
-                                }
-                            }
-
-                            Rectangle {
-                                id: optionsPanel
-                                visible: shell.route === "discover" && shell.filtersOpen
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                Layout.preferredHeight: filterInputs.implicitHeight + 24
-                                radius: 8
-                                color: shell.paletteSidebar
-                                border.color: shell.paletteStroke
-
-                                ColumnLayout {
-                                    id: filterInputs
-                                    anchors.top: parent.top
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.margins: 12
-                                    spacing: 7
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 6
-                                        Caption {
-                                            Layout.preferredWidth: 55
-                                            text: "类型"
-                                        }
-                                        Repeater {
-                                            model: [
-                                                {
-                                                    key: "tv",
-                                                    name: "TV"
-                                                },
-                                                {
-                                                    key: "movie",
-                                                    name: "剧场版"
-                                                },
-                                                {
-                                                    key: "ova",
-                                                    name: "OVA"
-                                                }
-                                            ]
-                                            delegate: FacetSelect {
-                                                required property var modelData
-                                                facetKey: modelData.key
-                                                facetName: modelData.name
-                                            }
-                                        }
-                                        Item {
-                                            Layout.fillWidth: true
-                                        }
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 6
-                                        Caption {
-                                            Layout.preferredWidth: 55
-                                            text: "地区"
-                                        }
-                                        Repeater {
-                                            model: [
-                                                {
-                                                    key: "japanese",
-                                                    name: "日本"
-                                                },
-                                                {
-                                                    key: "chinese",
-                                                    name: "中国"
-                                                }
-                                            ]
-                                            delegate: FacetSelect {
-                                                required property var modelData
-                                                facetKey: modelData.key
-                                                facetName: modelData.name
-                                            }
-                                        }
-                                        Item {
-                                            Layout.fillWidth: true
-                                        }
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 6
-                                        Caption {
-                                            Layout.preferredWidth: 55
-                                            text: "标题筛选"
-                                        }
-                                        DiscoverySelect {
-                                            id: patternMode
-                                            objectName: "discoveryPatternMode"
-                                            Layout.preferredWidth: 104
-                                            model: ["不限", "包含文字", "排除文字", "包含正则", "排除正则"]
-                                            currentIndex: shell.filterValues().patternMode
-                                            Accessible.name: "标题匹配方式"
-                                            onActivated: function (index) {
-                                                if (index === 0)
-                                                    shell.applyTitleFilter(0, "");
-                                                else
-                                                    patternField.forceActiveFocus();
-                                            }
-                                        }
-                                        TextField {
-                                            id: patternField
-                                            objectName: "discoveryPattern"
-                                            Layout.fillWidth: true
-                                            text: shell.filterValues().pattern
-                                            placeholderText: patternMode.currentIndex >= 3 ? "例如 剧场版|总集篇" : "输入标题中的文字"
-                                            selectByMouse: true
-                                            enabled: patternMode.currentIndex > 0
-                                            maximumLength: 128
-                                            onAccepted: shell.applyTitleFilter(patternMode.currentIndex, text)
-                                        }
-                                        Action {
-                                            text: "应用"
-                                            enabled: patternMode.currentIndex > 0
-                                            onClicked: shell.applyTitleFilter(patternMode.currentIndex, patternField.text)
-                                        }
-                                        Action {
-                                            text: "重置"
-                                            quiet: true
-                                            onClicked: {
-                                                patternField.clear();
-                                                app.setDiscoveryFilters({
-                                                    tv: 0,
-                                                    movie: 0,
-                                                    ova: 0,
-                                                    japanese: 0,
-                                                    chinese: 0,
-                                                    patternMode: 0,
-                                                    pattern: ""
-                                                });
-                                            }
-                                        }
-                                    }
-
-                                    Caption {
-                                        Layout.fillWidth: true
-                                        text: app.filterError || ""
-                                        visible: text.length > 0
-                                        elide: Text.ElideNone
-                                        wrapMode: Text.Wrap
-                                        color: shell.paletteWarning
-                                    }
-                                }
-                            }
-
-                            Caption {
-                                visible: shell.route === "discover" && app.discoveryEnriching
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                horizontalAlignment: Text.AlignRight
-                                text: "正在补全番剧分类"
-                            }
-
-                            EmptyState {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                visible: shell.route === "following" ? browseScroll.followed.length === 0 : shell.discoveryEntries.length === 0
-                                iconText: shell.route === "following" ? "▤" : "◈"
-                                heading: shell.route === "following" ? "暂无追番" : app.loading ? "正在加载" : app.discoveryEnriching ? "正在补全番剧分类" : shell.searchActive ? "未找到番剧" : "暂无符合条件的番剧"
-                                message: shell.route === "following" ? "在番剧详情添加追番。" : app.loading || app.discoveryEnriching ? "" : shell.activeFilterCount() > 0 ? "可调整筛选条件。" : shell.searchActive ? "试试作品原名或简称。" : "可以刷新列表或直接搜索作品。"
-                            }
-
-                            CatalogShelf {
-                                id: cardGrid
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                visible: !shell.scheduleView && entries.length > 0
-                                entries: !browseScroll.visible || shell.scheduleView ? [] : shell.route === "following" ? browseScroll.followed : shell.discoveryEntries
-                                shelfWidth: browseScroll.shelfWidth
-                                topOnPage: y
-                                viewportTop: browseScroll.viewportTop
-                                viewportHeight: browseScroll.height
-                            }
+                        ScrollView {
+                            id: browseScroll
+                            anchors.fill: parent
+                            clip: true
+                            contentWidth: availableWidth
+                            contentHeight: browseColumn.implicitHeight
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            readonly property real viewportTop: contentItem ? contentItem.contentY || 0 : 0
+                            readonly property real shelfWidth: Math.max(260, availableWidth - 60)
+                            readonly property var followed: browsePane.visible && shell.route === "following" ? app.follows : []
+                            readonly property var featuredCards: browsePane.visible && shell.homeDiscovery ? app.featured || [] : []
 
                             ColumnLayout {
-                                id: grouped
-                                objectName: "discoverySchedule"
-                                visible: shell.scheduleView
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                spacing: 11
+                                id: browseColumn
+                                width: browseScroll.availableWidth
+                                spacing: 14
 
-                                Repeater {
-                                    model: shell.scheduleView ? shell.scheduleGroups(shell.discoveryEntries) : []
-                                    delegate: ColumnLayout {
-                                        id: section
-                                        required property var modelData
+                                Item {
+                                    Layout.preferredHeight: 11
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    Label {
                                         Layout.fillWidth: true
+                                        text: shell.route === "following" ? "我的追番" : shell.searchActive ? "搜索结果" : "发现"
+                                        color: shell.paletteText
+                                        font.bold: true
+                                        font.pixelSize: 26
+                                    }
+                                    Action {
+                                        visible: shell.route === "discover" && shell.searchActive
+                                        text: "返回新番"
+                                        iconName: "back"
+                                        iconSize: 14
+                                        quiet: true
+                                        onClicked: shell.resetSearch()
+                                    }
+                                    Action {
+                                        visible: shell.route === "following" || !shell.searchActive
+                                        text: shell.route === "following" ? "检查更新" : "刷新"
+                                        iconName: "refresh"
+                                        iconSize: 14
+                                        onClicked: {
+                                            if (shell.route === "following")
+                                                app.refresh();
+                                            else
+                                                app.showCalendar();
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    id: featuredPanel
+                                    objectName: "discoveryFeatured"
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    Layout.preferredHeight: featuredContent.implicitHeight + 26
+                                    visible: shell.homeDiscovery
+                                    radius: 12
+                                    color: shell.darkTheme ? "#1d1a2a" : shell.palettePanel
+                                    border.color: shell.darkTheme ? "#352e48" : shell.paletteStroke
+
+                                    ColumnLayout {
+                                        id: featuredContent
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.leftMargin: 14
+                                        anchors.rightMargin: 14
+                                        anchors.topMargin: 13
                                         spacing: 8
                                         RowLayout {
                                             Layout.fillWidth: true
-                                            spacing: 12
-                                            Label {
-                                                text: section.modelData.title
-                                                color: shell.paletteAccent
-                                                font.bold: true
-                                                font.pixelSize: 15
-                                            }
-                                            Rectangle {
-                                                Layout.fillWidth: true
-                                                implicitHeight: 1
-                                                color: shell.paletteStroke
-                                            }
-                                        }
-
-                                        CatalogShelf {
-                                            id: sectionGrid
-                                            Layout.fillWidth: true
-                                            entries: section.modelData.entries
-                                            shelfWidth: browseScroll.shelfWidth
-                                            topOnPage: grouped.y + section.y + y
-                                            viewportTop: browseScroll.viewportTop
-                                            viewportHeight: browseScroll.height
-                                            showWeekday: false
-                                        }
-                                    }
-                                }
-                            }
-
-                            Item {
-                                Layout.preferredHeight: 14
-                            }
-                        }
-                    }
-
-                    ScrollView {
-                        id: detailsScroll
-                        anchors.fill: parent
-                        visible: shell.route === "detail"
-                        clip: true
-                        contentWidth: availableWidth
-                        contentHeight: detailColumn.implicitHeight
-                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-
-                        ColumnLayout {
-                            id: detailColumn
-                            width: detailsScroll.availableWidth
-                            spacing: 17
-                            Item {
-                                Layout.preferredHeight: 10
-                            }
-
-                            Action {
-                                Layout.leftMargin: 30
-                                text: "← 返回"
-                                quiet: true
-                                onClicked: shell.go(shell.detailOrigin)
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                spacing: 24
-
-                                Poster {
-                                    Layout.preferredWidth: 156
-                                    Layout.preferredHeight: 215
-                                    Layout.alignment: Qt.AlignTop
-                                    artwork: app.detail.image || ""
-                                    caption: app.detail.title || ""
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    Layout.alignment: Qt.AlignTop
-                                    spacing: 11
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: app.detail.title || "番剧详情"
-                                        textFormat: Text.PlainText
-                                        font.pixelSize: 27
-                                        font.bold: true
-                                        color: shell.paletteText
-                                        wrapMode: Text.Wrap
-                                        maximumLineCount: 2
-                                        elide: Text.ElideRight
-                                    }
-                                    ScoreStars {
-                                        objectName: "subjectScoreStars"
-                                        score: Number(app.detail.score) || 0
-                                    }
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: app.detail.summary || "暂无简介"
-                                        textFormat: Text.PlainText
-                                        color: shell.paletteMuted
-                                        font.pixelSize: 14
-                                        wrapMode: Text.Wrap
-                                    }
-                                    RowLayout {
-                                        spacing: 9
-                                        Action {
-                                            text: app.isFollowing ? "已追番 · 取消" : "+ 追番"
-                                            primary: !app.isFollowing
-                                            enabled: !!app.detail.id
-                                            onClicked: app.toggleFollow()
-                                        }
-                                        Action {
-                                            text: "检查更新"
-                                            enabled: !!app.detail.id
-                                            quiet: true
-                                            onClicked: app.refresh()
-                                        }
-                                    }
-                                }
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                text: "分集"
-                                color: shell.paletteText
-                                font.bold: true
-                                font.pixelSize: 20
-                            }
-
-                            Caption {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                text: app.loading ? "正在获取分集" : "暂无分集信息"
-                                visible: !app.episodes || app.episodes.length === 0
-                            }
-
-                            Repeater {
-                                model: detailsScroll.visible ? app.episodes : []
-                                delegate: Rectangle {
-                                    id: episodeRow
-                                    required property var modelData
-                                    readonly property string episodePath: modelData.path || ""
-                                    readonly property string episodeAction: modelData.action || (episodePath ? "play" : "")
-                                    readonly property string actionLabel: shell.episodeActionLabel(episodeAction)
-                                    readonly property string stateText: shell.stateLabel(modelData.state)
-                                    Layout.fillWidth: true
-                                    Layout.leftMargin: 30
-                                    Layout.rightMargin: 30
-                                    implicitHeight: 55
-                                    radius: 7
-                                    color: shell.paletteSidebar
-                                    border.color: shell.paletteStroke
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 13
-                                        anchors.rightMargin: 10
-                                        spacing: 11
-                                        Label {
-                                            Layout.preferredWidth: 86
-                                            text: "第 " + episodeRow.modelData.number + " 集"
-                                            color: shell.paletteText
-                                            font.bold: true
-                                            font.pixelSize: 13
-                                        }
-                                        Caption {
-                                            Layout.fillWidth: true
-                                            text: episodeRow.modelData.title || ""
-                                            textFormat: Text.PlainText
-                                        }
-                                        Caption {
-                                            Layout.maximumWidth: 155
-                                            text: episodeRow.stateText
-                                            visible: text !== episodeRow.actionLabel
-                                            color: episodeRow.episodePath ? shell.paletteSuccess : shell.paletteMuted
-                                        }
-                                        Action {
-                                            objectName: "episodeAction-" + episodeRow.modelData.number
-                                            visible: episodeRow.actionLabel.length > 0
-                                            enabled: !["checking", "pending"].includes(episodeRow.episodeAction)
-                                            Layout.preferredWidth: 82
-                                            text: episodeRow.actionLabel
-                                            Accessible.name: "第 " + episodeRow.modelData.number + " 集" + text
-                                            primary: episodeRow.episodeAction === "play" || episodeRow.episodeAction === "download"
-                                            quiet: episodeRow.episodeAction === "reserved"
-                                            onClicked: {
-                                                if (episodeRow.episodeAction === "play")
-                                                    shell.openVideo(episodeRow.episodePath);
-                                                else if (episodeRow.episodeAction === "reserved")
-                                                    app.cancelReservation(episodeRow.modelData.number);
-                                                else
-                                                    app.requestEpisode(episodeRow.modelData.number);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Item {
-                                Layout.preferredHeight: 14
-                            }
-                        }
-                    }
-
-                    ScrollView {
-                        id: collectionScroll
-                        anchors.fill: parent
-                        visible: shell.route === "library" || shell.route === "downloads"
-                        clip: true
-                        contentWidth: availableWidth
-                        contentHeight: collectionColumn.implicitHeight
-                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-
-                        ColumnLayout {
-                            id: collectionColumn
-                            width: collectionScroll.availableWidth
-                            spacing: 10
-                            Item {
-                                Layout.preferredHeight: 17
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                Layout.bottomMargin: 6
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: shell.route === "library" ? "本地片库" : "下载"
-                                    color: shell.paletteText
-                                    font.pixelSize: 26
-                                    font.bold: true
-                                }
-                                Action {
-                                    text: shell.route === "library" ? "打开本地文件" : "检查更新"
-                                    onClicked: {
-                                        if (shell.route === "library")
-                                            movieDialog.open();
-                                        else
-                                            app.refresh();
-                                    }
-                                }
-                            }
-
-                            EmptyState {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                visible: collectionEntries.count === 0
-                                heading: shell.route === "library" ? "片库为空" : "暂无下载任务"
-                                iconText: shell.route === "library" ? "▣" : "↓"
-                                message: shell.route === "library" ? "打开本地视频，或等待追番下载完成。" : "符合选种条件的新集会自动加入这里。"
-                            }
-
-                            Repeater {
-                                id: collectionEntries
-                                model: !collectionScroll.visible ? [] : shell.route === "library" ? app.media : app.tasks
-                                delegate: Rectangle {
-                                    id: collectionCard
-                                    required property var modelData
-                                    readonly property bool isLibrary: shell.route === "library"
-                                    readonly property bool canPlay: isLibrary && !!modelData.path && !modelData.deleted && modelData.available !== false
-                                    readonly property bool failed: modelData.state === "failed" || modelData.state === "canceled" || modelData.state === "cancelled" || modelData.state === "error"
-                                    readonly property bool transferable: modelData.state === "running" || modelData.state === "downloading" || modelData.state === "active" || modelData.state === "queued" || modelData.state === "waiting"
-                                    Layout.fillWidth: true
-                                    Layout.leftMargin: 30
-                                    Layout.rightMargin: 30
-                                    implicitHeight: isLibrary ? 72 : 88
-                                    color: shell.paletteSidebar
-                                    radius: 8
-                                    border.color: shell.paletteStroke
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 13
-                                        anchors.rightMargin: 10
-                                        spacing: 9
-
-                                        Rectangle {
-                                            Layout.preferredWidth: 39
-                                            Layout.preferredHeight: 39
-                                            radius: 7
-                                            color: shell.paletteSelected
-                                            Label {
-                                                anchors.centerIn: parent
-                                                text: collectionCard.isLibrary ? "▶" : "↓"
-                                                color: shell.paletteAccent
-                                                font.pixelSize: 16
-                                            }
-                                        }
-
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            Layout.leftMargin: 4
                                             spacing: 5
                                             Label {
                                                 Layout.fillWidth: true
-                                                text: collectionCard.modelData.title || "未命名"
-                                                textFormat: Text.PlainText
+                                                text: "注目动画"
                                                 color: shell.paletteText
-                                                font.pixelSize: 14
                                                 font.bold: true
-                                                elide: Text.ElideRight
+                                                font.pixelSize: 17
                                             }
+                                            Action {
+                                                visible: recommendations.contentWidth > recommendations.width
+                                                text: "‹"
+                                                quiet: true
+                                                implicitWidth: 32
+                                                leftPadding: 0
+                                                rightPadding: 0
+                                                enabled: recommendations.contentX > 0
+                                                Accessible.name: "上一组注目动画"
+                                                onClicked: recommendations.contentX = Math.max(0, recommendations.contentX - recommendations.width * 0.65)
+                                            }
+                                            Action {
+                                                visible: recommendations.contentWidth > recommendations.width
+                                                text: "›"
+                                                quiet: true
+                                                implicitWidth: 32
+                                                leftPadding: 0
+                                                rightPadding: 0
+                                                enabled: recommendations.contentX + recommendations.width < recommendations.contentWidth - 1
+                                                Accessible.name: "下一组注目动画"
+                                                onClicked: recommendations.contentX = Math.min(recommendations.contentWidth - recommendations.width, recommendations.contentX + recommendations.width * 0.65)
+                                            }
+                                        }
+                                        Caption {
+                                            Layout.fillWidth: true
+                                            text: app.featuredStatus || (recommendations.count === 0 ? "暂无推荐" : "")
+                                            visible: text.length > 0
+                                        }
+                                        ListView {
+                                            id: recommendations
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 188
+                                            visible: count > 0
+                                            orientation: ListView.Horizontal
+                                            boundsBehavior: Flickable.StopAtBounds
+                                            clip: true
+                                            spacing: 11
+                                            cacheBuffer: 122
+                                            model: browseScroll.featuredCards
+                                            Behavior on contentX {
+                                                enabled: !smokeMode
+                                                NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+                                            }
+                                            delegate: PosterCard {
+                                                id: recommended
+                                                required property var modelData
+                                                required property int index
+                                                readonly property real tileX: index * (width + recommendations.spacing)
+                                                readonly property real topInPage: featuredPanel.y + featuredContent.y + recommendations.y
+                                                readonly property real viewRight: recommendations.contentX + recommendations.width
+                                                readonly property bool panelVisible: topInPage + height >= browseScroll.viewportTop && topInPage <= browseScroll.viewportTop + browseScroll.height
+                                                readonly property bool panelNear: topInPage > browseScroll.viewportTop + browseScroll.height && topInPage <= browseScroll.viewportTop + browseScroll.height + height
+                                                readonly property bool horizontalVisible: tileX + width >= recommendations.contentX && tileX <= viewRight
+                                                readonly property bool horizontalNear: tileX > viewRight && tileX <= viewRight + width + recommendations.spacing
+                                                width: 110
+                                                height: implicitHeight
+                                                compact: true
+                                                secondaryText: ""
+                                                entry: modelData
+                                                loadArtwork: (panelVisible && (horizontalVisible || horizontalNear)) || (panelNear && horizontalVisible)
+                                                prefetchArtwork: !panelVisible || !horizontalVisible
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    visible: shell.homeDiscovery
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    text: "本周新番"
+                                    color: shell.paletteText
+                                    font.bold: true
+                                    font.pixelSize: 20
+                                }
+
+                                RowLayout {
+                                    visible: shell.route === "discover"
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    spacing: 8
+
+                                    Rectangle {
+                                        visible: shell.homeDiscovery
+                                        implicitWidth: modeSwitch.implicitWidth + 8
+                                        implicitHeight: modeSwitch.implicitHeight + 8
+                                        radius: 10
+                                        border.color: shell.paletteStroke
+                                        color: shell.paletteSidebar
+                                        RowLayout {
+                                            id: modeSwitch
+                                            anchors.centerIn: parent
+                                            spacing: 3
+                                            Action {
+                                                objectName: "discoveryGridMode"
+                                                text: "网格模式"
+                                                iconName: "grid"
+                                                iconSize: 14
+                                                primary: app.discoveryMode !== "schedule"
+                                                quiet: true
+                                                onClicked: app.setDiscoveryMode("grid")
+                                            }
+                                            Action {
+                                                objectName: "discoveryScheduleMode"
+                                                text: "追番模式"
+                                                iconName: "calendar"
+                                                iconSize: 14
+                                                primary: app.discoveryMode === "schedule"
+                                                quiet: true
+                                                onClicked: app.setDiscoveryMode("schedule")
+                                            }
+                                        }
+                                    }
+
+                                    DiscoverySelect {
+                                        objectName: "discoverySort"
+                                        Layout.preferredWidth: 118
+                                        model: ["按热度", "按评分", "按名称"]
+                                        currentIndex: Math.max(0, shell.sortValues.indexOf(app.sortMode))
+                                        Accessible.name: "番剧排序"
+                                        onActivated: function (index) {
+                                            app.setSortMode(shell.sortValues[index]);
+                                        }
+                                    }
+
+                                    Action {
+                                        objectName: "discoveryShowFilters"
+                                        readonly property int count: shell.activeFilterCount()
+                                        text: count > 0 ? "筛选 · " + count : "筛选"
+                                        iconName: "filter"
+                                        iconSize: 14
+                                        primary: shell.filtersOpen
+                                        onClicked: shell.filtersOpen = !shell.filtersOpen
+                                    }
+
+                                    Item {
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                Rectangle {
+                                    id: optionsPanel
+                                    readonly property bool shown: shell.route === "discover" && shell.filtersOpen
+                                    visible: shown || opacity > 0.01
+                                    opacity: shown ? 1 : 0
+                                    clip: true
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    Layout.preferredHeight: shown ? filterInputs.implicitHeight + 26 : 0
+                                    radius: 10
+                                    color: shell.paletteSidebar
+                                    border.color: shell.paletteStroke
+                                    Behavior on Layout.preferredHeight {
+                                        enabled: !smokeMode
+                                        NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+                                    }
+                                    Behavior on opacity {
+                                        enabled: !smokeMode
+                                        NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
+                                    }
+
+                                    ColumnLayout {
+                                        id: filterInputs
+                                        anchors.top: parent.top
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.margins: 13
+                                        spacing: 8
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
                                             Caption {
-                                                Layout.fillWidth: true
-                                                text: {
-                                                    const item = collectionCard.modelData;
-                                                    const episode = Number(item.episode) > 0 ? "第 " + item.episode + " 集  ·  " : "";
-                                                    if (!collectionCard.isLibrary)
-                                                        return episode + shell.stateLabel(item.state) + (item.detail ? "  ·  " + item.detail : "");
-                                                    return episode + (item.deleted ? "已清理" : !collectionCard.canPlay ? "文件缺失" : item.watched ? "已看" : "可播放");
-                                                }
-                                                color: collectionCard.failed && !collectionCard.isLibrary ? shell.paletteWarning : shell.paletteMuted
+                                                Layout.preferredWidth: 55
+                                                text: "类型"
                                             }
-                                            Rectangle {
+                                            Repeater {
+                                                model: [
+                                                    { key: "tv", name: "TV" },
+                                                    { key: "movie", name: "剧场版" },
+                                                    { key: "ova", name: "OVA" }
+                                                ]
+                                                delegate: FacetSelect {
+                                                    required property var modelData
+                                                    facetKey: modelData.key
+                                                    facetName: modelData.name
+                                                }
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Caption {
+                                                Layout.preferredWidth: 55
+                                                text: "地区"
+                                            }
+                                            Repeater {
+                                                model: [
+                                                    { key: "japanese", name: "日本" },
+                                                    { key: "chinese", name: "中国" }
+                                                ]
+                                                delegate: FacetSelect {
+                                                    required property var modelData
+                                                    facetKey: modelData.key
+                                                    facetName: modelData.name
+                                                }
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Caption {
+                                                Layout.preferredWidth: 55
+                                                text: "标题筛选"
+                                            }
+                                            DiscoverySelect {
+                                                id: patternMode
+                                                objectName: "discoveryPatternMode"
+                                                Layout.preferredWidth: 108
+                                                model: ["不限", "包含文字", "排除文字", "包含正则", "排除正则"]
+                                                currentIndex: shell.filterValues().patternMode
+                                                Accessible.name: "标题匹配方式"
+                                                onActivated: function (index) {
+                                                    if (index === 0)
+                                                        shell.applyTitleFilter(0, "");
+                                                    else
+                                                        patternField.forceActiveFocus();
+                                                }
+                                            }
+                                            TextField {
+                                                id: patternField
+                                                objectName: "discoveryPattern"
                                                 Layout.fillWidth: true
-                                                Layout.preferredHeight: 3
-                                                visible: !collectionCard.isLibrary && collectionCard.transferable
-                                                color: shell.paletteTrack
-                                                radius: 2
-                                                Rectangle {
-                                                    height: parent.height
-                                                    width: parent.width * Math.max(0, Math.min(100, Number(collectionCard.modelData.percent) || 0)) / 100
-                                                    color: shell.paletteAccent
-                                                    radius: 2
+                                                implicitHeight: 36
+                                                leftPadding: 11
+                                                rightPadding: 11
+                                                color: shell.paletteText
+                                                placeholderTextColor: shell.paletteFaint
+                                                text: shell.filterValues().pattern
+                                                placeholderText: patternMode.currentIndex >= 3 ? "例如 剧场版|总集篇" : "输入标题中的文字"
+                                                selectByMouse: true
+                                                enabled: patternMode.currentIndex > 0
+                                                maximumLength: 128
+                                                onAccepted: shell.applyTitleFilter(patternMode.currentIndex, text)
+                                                background: Rectangle {
+                                                    radius: 8
+                                                    color: shell.palettePanel
+                                                    border.color: patternField.activeFocus ? shell.paletteAccent : shell.paletteStroke
+                                                    border.width: 1
+                                                    Behavior on border.color { ColorAnimation { duration: 130 } }
+                                                }
+                                            }
+                                            Action {
+                                                text: "应用"
+                                                enabled: patternMode.currentIndex > 0
+                                                onClicked: shell.applyTitleFilter(patternMode.currentIndex, patternField.text)
+                                            }
+                                            Action {
+                                                text: "重置"
+                                                quiet: true
+                                                onClicked: {
+                                                    patternField.clear();
+                                                    app.setDiscoveryFilters({
+                                                        tv: 0,
+                                                        movie: 0,
+                                                        ova: 0,
+                                                        japanese: 0,
+                                                        chinese: 0,
+                                                        patternMode: 0,
+                                                        pattern: ""
+                                                    });
                                                 }
                                             }
                                         }
 
-                                        Action {
-                                            visible: collectionCard.isLibrary && collectionCard.canPlay
-                                            text: collectionCard.modelData.watched ? "标为未看" : "标为已看"
-                                            quiet: true
-                                            onClicked: app.markWatched(collectionCard.modelData.path, !collectionCard.modelData.watched)
-                                        }
-                                        Action {
-                                            visible: collectionCard.isLibrary && collectionCard.canPlay && !!collectionCard.modelData.managed
-                                            text: collectionCard.modelData.keep ? "取消保留" : "保留"
-                                            quiet: true
-                                            onClicked: app.keepEpisode(collectionCard.modelData.path, !collectionCard.modelData.keep)
-                                        }
-                                        Action {
-                                            visible: collectionCard.isLibrary && collectionCard.canPlay
-                                            text: "播放"
-                                            primary: true
-                                            onClicked: shell.openVideo(collectionCard.modelData.path)
-                                        }
-                                        Action {
-                                            visible: !collectionCard.isLibrary && collectionCard.failed
-                                            text: "重试"
-                                            onClicked: app.retry(collectionCard.modelData.hash)
-                                        }
-                                        Action {
-                                            visible: !collectionCard.isLibrary && collectionCard.transferable
-                                            text: "取消"
-                                            quiet: true
-                                            onClicked: app.cancel(collectionCard.modelData.hash)
+                                        Caption {
+                                            Layout.fillWidth: true
+                                            text: app.filterError || ""
+                                            visible: text.length > 0
+                                            elide: Text.ElideNone
+                                            wrapMode: Text.Wrap
+                                            color: shell.paletteWarning
                                         }
                                     }
                                 }
-                            }
-                            Item {
-                                Layout.preferredHeight: 14
+
+                                Caption {
+                                    visible: shell.route === "discover" && app.discoveryEnriching
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    horizontalAlignment: Text.AlignRight
+                                    text: "正在补全番剧分类"
+                                }
+
+                                EmptyState {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    visible: shell.route === "following" ? browseScroll.followed.length === 0 : shell.discoveryEntries.length === 0
+                                    iconName: shell.route === "following" ? "following" : "discover"
+                                    heading: shell.route === "following" ? "暂无追番" : app.loading ? "正在加载" : app.discoveryEnriching ? "正在补全番剧分类" : shell.searchActive ? "未找到番剧" : "暂无符合条件的番剧"
+                                    message: shell.route === "following" ? "在番剧详情添加追番。" : app.loading || app.discoveryEnriching ? "" : shell.activeFilterCount() > 0 ? "可调整筛选条件。" : shell.searchActive ? "试试作品原名或简称。" : "可以刷新列表或直接搜索作品。"
+                                }
+
+                                CatalogShelf {
+                                    id: cardGrid
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    visible: !shell.scheduleView && entries.length > 0
+                                    opacity: visible ? 1 : 0
+                                    Behavior on opacity { enabled: !smokeMode; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                    entries: !browsePane.visible || shell.scheduleView ? [] : shell.route === "following" ? browseScroll.followed : shell.discoveryEntries
+                                    shelfWidth: browseScroll.shelfWidth
+                                    topOnPage: y
+                                    viewportTop: browseScroll.viewportTop
+                                    viewportHeight: browseScroll.height
+                                }
+
+                                ColumnLayout {
+                                    id: grouped
+                                    objectName: "discoverySchedule"
+                                    visible: shell.scheduleView
+                                    opacity: visible ? 1 : 0
+                                    Behavior on opacity { enabled: !smokeMode; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    spacing: 12
+
+                                    Repeater {
+                                        model: shell.scheduleView ? shell.scheduleGroups(shell.discoveryEntries) : []
+                                        delegate: ColumnLayout {
+                                            id: section
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 12
+                                                Label {
+                                                    text: section.modelData.title
+                                                    color: shell.paletteAccent
+                                                    font.bold: true
+                                                    font.pixelSize: 15
+                                                }
+                                                Rectangle {
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: 1
+                                                    color: shell.paletteStroke
+                                                }
+                                            }
+
+                                            CatalogShelf {
+                                                id: sectionGrid
+                                                Layout.fillWidth: true
+                                                entries: section.modelData.entries
+                                                shelfWidth: browseScroll.shelfWidth
+                                                topOnPage: grouped.y + section.y + y
+                                                viewportTop: browseScroll.viewportTop
+                                                viewportHeight: browseScroll.height
+                                                showWeekday: false
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Item {
+                                    Layout.preferredHeight: 14
+                                }
                             }
                         }
                     }
 
-                    ScrollView {
-                        id: settingsScroll
-                        anchors.fill: parent
-                        visible: shell.route === "settings"
-                        clip: true
-                        contentWidth: availableWidth
-                        contentHeight: settingsColumn.implicitHeight
-                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    RoutePane {
+                        id: detailPane
+                        active: shell.route === "detail"
 
-                        ColumnLayout {
-                            id: settingsColumn
-                            width: settingsScroll.availableWidth
-                            spacing: 14
-                            FolderDialog {
-                                id: mediaFolderDialog
-                                title: "选择视频存放位置"
-                                onAccepted: app.setMediaDirectory(selectedFolder)
-                            }
-                            Item {
-                                Layout.preferredHeight: 12
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                text: "设置"
-                                color: shell.paletteText
-                                font.pixelSize: 26
-                                font.bold: true
-                            }
+                        ScrollView {
+                            id: detailsScroll
+                            anchors.fill: parent
+                            clip: true
+                            contentWidth: availableWidth
+                            contentHeight: detailColumn.implicitHeight
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                Layout.preferredHeight: 66
-                                radius: 9
-                                color: shell.paletteSidebar
-                                border.color: shell.paletteStroke
+                            ColumnLayout {
+                                id: detailColumn
+                                width: detailsScroll.availableWidth
+                                spacing: 17
+                                Item {
+                                    Layout.preferredHeight: 10
+                                }
+
+                                Action {
+                                    Layout.leftMargin: 30
+                                    text: "返回"
+                                    iconName: "back"
+                                    iconSize: 14
+                                    quiet: true
+                                    onClicked: shell.go(shell.detailOrigin)
+                                }
 
                                 RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 15
-                                    anchors.rightMargin: 15
-                                    spacing: 12
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    spacing: 24
 
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: "界面主题"
-                                        color: shell.paletteText
-                                        font.bold: true
-                                        font.pixelSize: 16
+                                    Poster {
+                                        Layout.preferredWidth: 156
+                                        Layout.preferredHeight: 215
+                                        Layout.alignment: Qt.AlignTop
+                                        artwork: app.detail.image || ""
+                                        caption: app.detail.title || ""
                                     }
 
-                                    RowLayout {
-                                        spacing: 3
-
-                                        Repeater {
-                                            model: ["明亮", "黑暗", "跟随系统"]
-                                            delegate: Action {
-                                                required property int index
-                                                required property string modelData
-                                                readonly property string mode: shell.themeModes[index]
-                                                objectName: "theme-" + mode
-                                                text: modelData
-                                                primary: shell.themeMode === mode
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.alignment: Qt.AlignTop
+                                        spacing: 11
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: app.detail.title || "番剧详情"
+                                            textFormat: Text.PlainText
+                                            font.pixelSize: 27
+                                            font.bold: true
+                                            color: shell.paletteText
+                                            wrapMode: Text.Wrap
+                                            maximumLineCount: 2
+                                            elide: Text.ElideRight
+                                        }
+                                        ScoreStars {
+                                            objectName: "subjectScoreStars"
+                                            score: Number(app.detail.score) || 0
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: app.detail.summary || "暂无简介"
+                                            textFormat: Text.PlainText
+                                            color: shell.paletteMuted
+                                            font.pixelSize: 14
+                                            wrapMode: Text.Wrap
+                                        }
+                                        RowLayout {
+                                            spacing: 9
+                                            Action {
+                                                text: app.isFollowing ? "已追番 · 取消" : "追番"
+                                                iconName: "following"
+                                                iconSize: 14
+                                                primary: !app.isFollowing
+                                                enabled: !!app.detail.id
+                                                onClicked: app.toggleFollow()
+                                            }
+                                            Action {
+                                                text: "检查更新"
+                                                iconName: "refresh"
+                                                iconSize: 14
+                                                enabled: !!app.detail.id
                                                 quiet: true
-                                                Accessible.name: "界面主题 " + text
+                                                onClicked: app.refresh()
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    text: "分集"
+                                    color: shell.paletteText
+                                    font.bold: true
+                                    font.pixelSize: 20
+                                }
+
+                                Caption {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    text: app.loading ? "正在获取分集" : "暂无分集信息"
+                                    visible: !app.episodes || app.episodes.length === 0
+                                }
+
+                                Repeater {
+                                    model: detailPane.visible ? app.episodes : []
+                                    delegate: Rectangle {
+                                        id: episodeRow
+                                        required property var modelData
+                                        readonly property string episodePath: modelData.path || ""
+                                        readonly property string episodeAction: modelData.action || (episodePath ? "play" : "")
+                                        readonly property string actionLabel: shell.episodeActionLabel(episodeAction)
+                                        readonly property string stateText: shell.stateLabel(modelData.state)
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 30
+                                        Layout.rightMargin: 30
+                                        implicitHeight: 56
+                                        radius: 9
+                                        color: detailRowHover.hovered ? shell.paletteRaised : shell.paletteSidebar
+                                        border.color: detailRowHover.hovered ? shell.paletteAccent : shell.paletteStroke
+                                        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+                                        Behavior on border.color { ColorAnimation { duration: 130 } }
+
+                                        HoverHandler { id: detailRowHover }
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 14
+                                            anchors.rightMargin: 10
+                                            spacing: 11
+                                            Label {
+                                                Layout.preferredWidth: 86
+                                                text: "第 " + episodeRow.modelData.number + " 集"
+                                                color: shell.paletteText
+                                                font.bold: true
+                                                font.pixelSize: 13
+                                            }
+                                            Caption {
+                                                Layout.fillWidth: true
+                                                text: episodeRow.modelData.title || ""
+                                                textFormat: Text.PlainText
+                                            }
+                                            Caption {
+                                                Layout.maximumWidth: 155
+                                                text: episodeRow.stateText
+                                                visible: text !== episodeRow.actionLabel
+                                                color: episodeRow.episodePath ? shell.paletteSuccess : shell.paletteMuted
+                                            }
+                                            Action {
+                                                objectName: "episodeAction-" + episodeRow.modelData.number
+                                                visible: episodeRow.actionLabel.length > 0
+                                                enabled: !["checking", "pending"].includes(episodeRow.episodeAction)
+                                                Layout.preferredWidth: 84
+                                                text: episodeRow.actionLabel
+                                                Accessible.name: "第 " + episodeRow.modelData.number + " 集" + text
+                                                primary: episodeRow.episodeAction === "play" || episodeRow.episodeAction === "download"
+                                                quiet: episodeRow.episodeAction === "reserved"
                                                 onClicked: {
-                                                    appearance.themeMode = mode;
-                                                    appearance.sync();
+                                                    if (episodeRow.episodeAction === "play")
+                                                        shell.openVideo(episodeRow.episodePath);
+                                                    else if (episodeRow.episodeAction === "reserved")
+                                                        app.cancelReservation(episodeRow.modelData.number);
+                                                    else
+                                                        app.requestEpisode(episodeRow.modelData.number);
                                                 }
                                             }
                                         }
                                     }
                                 }
+                                Item {
+                                    Layout.preferredHeight: 14
+                                }
                             }
+                        }
+                    }
 
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                Layout.preferredHeight: 147
-                                radius: 9
-                                color: shell.paletteSidebar
-                                border.color: shell.paletteStroke
-                                ColumnLayout {
-                                    anchors.fill: parent
-                                    anchors.margins: 15
-                                    spacing: 9
-                                    RowLayout {
+                    RoutePane {
+                        id: collectionPane
+                        active: shell.route === "library" || shell.route === "downloads"
+
+                        Connections {
+                            target: shell
+                            function onRouteChanged() {
+                                if (!smokeMode && (shell.route === "library" || shell.route === "downloads"))
+                                    collectionTabPulse.restart();
+                            }
+                        }
+
+                        ParallelAnimation {
+                            id: collectionTabPulse
+                            NumberAnimation { target: collectionColumn; property: "opacity"; from: 0.55; to: 1; duration: 180; easing.type: Easing.OutCubic }
+                            NumberAnimation { target: collectionColumn; property: "y"; from: 8; to: 0; duration: 190; easing.type: Easing.OutCubic }
+                        }
+
+                        ScrollView {
+                            id: collectionScroll
+                            anchors.fill: parent
+                            clip: true
+                            contentWidth: availableWidth
+                            contentHeight: collectionColumn.implicitHeight
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                            ColumnLayout {
+                                id: collectionColumn
+                                width: collectionScroll.availableWidth
+                                spacing: 10
+                                Item {
+                                    Layout.preferredHeight: 17
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    Layout.bottomMargin: 6
+                                    Label {
                                         Layout.fillWidth: true
+                                        text: shell.route === "library" ? "本地片库" : "下载"
+                                        color: shell.paletteText
+                                        font.pixelSize: 26
+                                        font.bold: true
+                                    }
+                                    Action {
+                                        visible: shell.route === "downloads"
+                                        text: "检查更新"
+                                        iconName: "refresh"
+                                        iconSize: 14
+                                        onClicked: app.refresh()
+                                    }
+                                }
+
+                                EmptyState {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    visible: collectionEntries.count === 0
+                                    heading: shell.route === "library" ? "片库为空" : "暂无下载任务"
+                                    iconName: shell.route === "library" ? "library" : "downloads"
+                                    message: shell.route === "library" ? "在发现页追番或下载分集后将自动入库。" : "符合选种条件的新集会自动加入这里。"
+                                }
+
+                                Repeater {
+                                    id: collectionEntries
+                                    model: !collectionPane.visible ? [] : shell.route === "library" ? app.media : app.tasks
+                                    delegate: Rectangle {
+                                        id: collectionCard
+                                        required property var modelData
+                                        readonly property bool isLibrary: shell.route === "library"
+                                        readonly property bool canPlay: isLibrary && !!modelData.path && !modelData.deleted && modelData.available !== false
+                                        readonly property bool failed: modelData.state === "failed" || modelData.state === "canceled" || modelData.state === "cancelled" || modelData.state === "error"
+                                        readonly property bool transferable: modelData.state === "running" || modelData.state === "downloading" || modelData.state === "active" || modelData.state === "queued" || modelData.state === "waiting"
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 30
+                                        Layout.rightMargin: 30
+                                        implicitHeight: isLibrary ? 74 : 90
+                                        color: colCardHover.hovered ? shell.paletteRaised : shell.paletteSidebar
+                                        radius: 10
+                                        border.color: colCardHover.hovered ? shell.paletteAccent : shell.paletteStroke
+                                        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+                                        Behavior on border.color { ColorAnimation { duration: 130 } }
+
+                                        HoverHandler { id: colCardHover }
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 14
+                                            anchors.rightMargin: 12
+                                            spacing: 10
+
+                                            Rectangle {
+                                                Layout.preferredWidth: 40
+                                                Layout.preferredHeight: 40
+                                                radius: 9
+                                                color: shell.paletteSelected
+                                                VectorIcon {
+                                                    anchors.centerIn: parent
+                                                    name: collectionCard.isLibrary ? "play" : "downloads"
+                                                    tint: shell.paletteAccent
+                                                    iconSize: 18
+                                                }
+                                            }
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                Layout.leftMargin: 4
+                                                spacing: 5
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: collectionCard.modelData.title || "未命名"
+                                                    textFormat: Text.PlainText
+                                                    color: shell.paletteText
+                                                    font.pixelSize: 14
+                                                    font.bold: true
+                                                    elide: Text.ElideRight
+                                                }
+                                                Caption {
+                                                    Layout.fillWidth: true
+                                                    text: {
+                                                        const item = collectionCard.modelData;
+                                                        const episode = Number(item.episode) > 0 ? "第 " + item.episode + " 集  ·  " : "";
+                                                        if (!collectionCard.isLibrary)
+                                                            return episode + shell.stateLabel(item.state) + (item.detail ? "  ·  " + item.detail : "");
+                                                        return episode + (item.deleted ? "已清理" : !collectionCard.canPlay ? "文件缺失" : item.watched ? "已看" : "可播放");
+                                                    }
+                                                    color: collectionCard.failed && !collectionCard.isLibrary ? shell.paletteWarning : shell.paletteMuted
+                                                }
+                                                Rectangle {
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredHeight: 4
+                                                    visible: !collectionCard.isLibrary && collectionCard.transferable
+                                                    color: shell.paletteTrack
+                                                    radius: 2
+                                                    Rectangle {
+                                                        height: parent.height
+                                                        width: parent.width * Math.max(0, Math.min(100, Number(collectionCard.modelData.percent) || 0)) / 100
+                                                        color: shell.paletteAccent
+                                                        radius: 2
+                                                        Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                                                    }
+                                                }
+                                            }
+
+                                            Action {
+                                                visible: collectionCard.isLibrary && collectionCard.canPlay
+                                                text: collectionCard.modelData.watched ? "标为未看" : "标为已看"
+                                                quiet: true
+                                                onClicked: app.markWatched(collectionCard.modelData.path, !collectionCard.modelData.watched)
+                                            }
+                                            Action {
+                                                visible: collectionCard.isLibrary && collectionCard.canPlay && !!collectionCard.modelData.managed
+                                                text: collectionCard.modelData.keep ? "取消保留" : "保留"
+                                                quiet: true
+                                                onClicked: app.keepEpisode(collectionCard.modelData.path, !collectionCard.modelData.keep)
+                                            }
+                                            Action {
+                                                visible: collectionCard.isLibrary && collectionCard.canPlay
+                                                text: "播放"
+                                                iconName: "play"
+                                                iconSize: 13
+                                                primary: true
+                                                onClicked: shell.openVideo(collectionCard.modelData.path)
+                                            }
+                                            Action {
+                                                visible: !collectionCard.isLibrary && collectionCard.failed
+                                                text: "重试"
+                                                onClicked: app.retry(collectionCard.modelData.hash)
+                                            }
+                                            Action {
+                                                visible: !collectionCard.isLibrary && collectionCard.transferable
+                                                text: "取消"
+                                                quiet: true
+                                                onClicked: app.cancel(collectionCard.modelData.hash)
+                                            }
+                                        }
+                                    }
+                                }
+                                Item {
+                                    Layout.preferredHeight: 14
+                                }
+                            }
+                        }
+                    }
+
+                    RoutePane {
+                        id: settingsPane
+                        active: shell.route === "settings"
+
+                        ScrollView {
+                            id: settingsScroll
+                            anchors.fill: parent
+                            clip: true
+                            contentWidth: availableWidth
+                            contentHeight: settingsColumn.implicitHeight
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                            ColumnLayout {
+                                id: settingsColumn
+                                width: settingsScroll.availableWidth
+                                spacing: 14
+                                FolderDialog {
+                                    id: mediaFolderDialog
+                                    title: "选择视频存放位置"
+                                    onAccepted: app.setMediaDirectory(selectedFolder)
+                                }
+                                Item {
+                                    Layout.preferredHeight: 12
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    text: "设置"
+                                    color: shell.paletteText
+                                    font.pixelSize: 26
+                                    font.bold: true
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    Layout.preferredHeight: 68
+                                    radius: 11
+                                    color: shell.paletteSidebar
+                                    border.color: shell.paletteStroke
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 16
+                                        anchors.rightMargin: 16
+                                        spacing: 12
+
                                         Label {
                                             Layout.fillWidth: true
-                                            text: "清理已看片源"
+                                            text: "界面主题"
                                             color: shell.paletteText
                                             font.bold: true
                                             font.pixelSize: 16
                                         }
-                                        Switch {
-                                            id: cleanupSwitch
-                                            checked: app.cleanupEnabled
-                                            Accessible.name: "清理已看片源"
-                                            onToggled: app.setCleanup(checked, days.value)
-                                        }
-                                    }
-                                    Caption {
-                                        Layout.fillWidth: true
-                                        text: "仅处理本应用下载的片源，移至系统回收站。"
-                                        wrapMode: Text.Wrap
-                                    }
-                                    RowLayout {
-                                        spacing: 8
-                                        Caption {
-                                            text: "保留天数"
-                                        }
-                                        SpinBox {
-                                            id: days
-                                            from: 1
-                                            to: 365
-                                            editable: true
-                                            value: app.keepDays
-                                            enabled: cleanupSwitch.checked
-                                            onValueModified: app.setCleanup(cleanupSwitch.checked, value)
-                                        }
-                                        Action {
-                                            text: "清理到期片源"
-                                            quiet: true
-                                            enabled: cleanupSwitch.checked
-                                            onClicked: app.cleanNow()
+
+                                        Rectangle {
+                                            implicitWidth: themeRow.implicitWidth + 8
+                                            implicitHeight: themeRow.implicitHeight + 8
+                                            radius: 10
+                                            color: shell.palettePanel
+                                            border.color: shell.paletteStroke
+                                            RowLayout {
+                                                id: themeRow
+                                                anchors.centerIn: parent
+                                                spacing: 3
+
+                                                Repeater {
+                                                    model: ["明亮", "黑暗", "跟随系统"]
+                                                    delegate: Action {
+                                                        required property int index
+                                                        required property string modelData
+                                                        readonly property string mode: shell.themeModes[index]
+                                                        objectName: "theme-" + mode
+                                                        text: modelData
+                                                        primary: shell.themeMode === mode
+                                                        quiet: true
+                                                        Accessible.name: "界面主题 " + text
+                                                        onClicked: {
+                                                            appearance.themeMode = mode;
+                                                            appearance.sync();
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                Layout.preferredHeight: storageColumn.implicitHeight + 30
-                                radius: 9
-                                color: shell.paletteSidebar
-                                border.color: shell.paletteStroke
-
-                                ColumnLayout {
-                                    id: storageColumn
-                                    anchors.fill: parent
-                                    anchors.margins: 15
-                                    spacing: 9
-                                    Label {
-                                        text: "存储位置"
-                                        color: shell.paletteText
-                                        font.bold: true
-                                        font.pixelSize: 16
-                                    }
-                                    Caption {
-                                        Layout.fillWidth: true
-                                        text: "应用数据 · " + app.dataDirectory
-                                        wrapMode: Text.WrapAnywhere
-                                    }
-                                    RowLayout {
-                                        Layout.fillWidth: true
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    Layout.preferredHeight: 150
+                                    radius: 11
+                                    color: shell.paletteSidebar
+                                    border.color: shell.paletteStroke
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 16
+                                        spacing: 9
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: "清理已看片源"
+                                                color: shell.paletteText
+                                                font.bold: true
+                                                font.pixelSize: 16
+                                            }
+                                            ModernSwitch {
+                                                id: cleanupSwitch
+                                                checked: app.cleanupEnabled
+                                                Accessible.name: "清理已看片源"
+                                                onToggled: app.setCleanup(checked, days.value)
+                                            }
+                                        }
                                         Caption {
                                             Layout.fillWidth: true
-                                            text: "视频 · " + app.mediaDirectory
+                                            text: "仅处理本应用下载的片源，移至系统回收站。"
+                                            wrapMode: Text.Wrap
+                                        }
+                                        RowLayout {
+                                            spacing: 8
+                                            Caption {
+                                                text: "保留天数"
+                                            }
+                                            SpinBox {
+                                                id: days
+                                                from: 1
+                                                to: 365
+                                                editable: true
+                                                value: app.keepDays
+                                                enabled: cleanupSwitch.checked
+                                                onValueModified: app.setCleanup(cleanupSwitch.checked, value)
+                                            }
+                                            Action {
+                                                text: "清理到期片源"
+                                                quiet: true
+                                                enabled: cleanupSwitch.checked
+                                                onClicked: app.cleanNow()
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    Layout.preferredHeight: storageColumn.implicitHeight + 32
+                                    radius: 11
+                                    color: shell.paletteSidebar
+                                    border.color: shell.paletteStroke
+
+                                    ColumnLayout {
+                                        id: storageColumn
+                                        anchors.fill: parent
+                                        anchors.margins: 16
+                                        spacing: 9
+                                        Label {
+                                            text: "存储位置"
+                                            color: shell.paletteText
+                                            font.bold: true
+                                            font.pixelSize: 16
+                                        }
+                                        Caption {
+                                            Layout.fillWidth: true
+                                            text: "应用数据 · " + app.dataDirectory
                                             wrapMode: Text.WrapAnywhere
                                         }
-                                        Action {
-                                            text: "选择目录"
-                                            onClicked: mediaFolderDialog.open()
-                                        }
-                                        Action {
-                                            text: "恢复默认"
-                                            quiet: true
-                                            onClicked: app.resetMediaDirectory()
-                                        }
-                                    }
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Caption {
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            text: "下载完成后保留种子文件"
+                                            Caption {
+                                                Layout.fillWidth: true
+                                                text: "视频 · " + app.mediaDirectory
+                                                wrapMode: Text.WrapAnywhere
+                                            }
+                                            Action {
+                                                text: "选择目录"
+                                                onClicked: mediaFolderDialog.open()
+                                            }
+                                            Action {
+                                                text: "恢复默认"
+                                                quiet: true
+                                                onClicked: app.resetMediaDirectory()
+                                            }
                                         }
-                                        Switch {
-                                            checked: app.keepTorrents
-                                            Accessible.name: "下载完成后保留种子文件"
-                                            onToggled: app.setKeepTorrents(checked)
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Caption {
+                                                Layout.fillWidth: true
+                                                text: "下载完成后保留种子文件"
+                                            }
+                                            ModernSwitch {
+                                                checked: app.keepTorrents
+                                                Accessible.name: "下载完成后保留种子文件"
+                                                onToggled: app.setKeepTorrents(checked)
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                Layout.preferredHeight: cacheColumn.implicitHeight + 30
-                                radius: 9
-                                color: shell.paletteSidebar
-                                border.color: shell.paletteStroke
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    Layout.preferredHeight: cacheColumn.implicitHeight + 32
+                                    radius: 11
+                                    color: shell.paletteSidebar
+                                    border.color: shell.paletteStroke
 
-                                ColumnLayout {
-                                    id: cacheColumn
-                                    anchors.fill: parent
-                                    anchors.margins: 15
-                                    spacing: 9
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        Label {
+                                    ColumnLayout {
+                                        id: cacheColumn
+                                        anchors.fill: parent
+                                        anchors.margins: 16
+                                        spacing: 9
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            text: "缓存"
-                                            color: shell.paletteText
-                                            font.bold: true
-                                            font.pixelSize: 16
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: "缓存"
+                                                color: shell.paletteText
+                                                font.bold: true
+                                                font.pixelSize: 16
+                                            }
+                                            Caption {
+                                                readonly property real bytes: Number(app.cacheBytes) || 0
+                                                text: bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MiB"
+                                                      : bytes >= 1024 ? (bytes / 1024).toFixed(1) + " KiB" : bytes + " B"
+                                            }
+                                            Action {
+                                                text: "清理缓存"
+                                                quiet: true
+                                                onClicked: app.cleanCache()
+                                            }
                                         }
-                                        Caption {
-                                            readonly property real bytes: Number(app.cacheBytes) || 0
-                                            text: bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MiB"
-                                                  : bytes >= 1024 ? (bytes / 1024).toFixed(1) + " KiB" : bytes + " B"
-                                        }
-                                        Action {
-                                            text: "清理缓存"
-                                            quiet: true
-                                            onClicked: app.cleanCache()
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Caption {
+                                                Layout.fillWidth: true
+                                                text: "自动清理过期缓存"
+                                            }
+                                            Caption { text: "保留天数" }
+                                            SpinBox {
+                                                id: cacheDays
+                                                from: 1
+                                                to: 365
+                                                editable: true
+                                                value: app.cacheKeepDays
+                                                enabled: cacheCleanupSwitch.checked
+                                                Accessible.name: "缓存保留天数"
+                                                onValueModified: app.setCacheCleanup(cacheCleanupSwitch.checked, value)
+                                            }
+                                            ModernSwitch {
+                                                id: cacheCleanupSwitch
+                                                checked: app.cacheCleanupEnabled
+                                                Accessible.name: "自动清理过期缓存"
+                                                onToggled: app.setCacheCleanup(checked, cacheDays.value)
+                                            }
                                         }
                                     }
-                                    RowLayout {
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: 30
+                                    Layout.rightMargin: 30
+                                    Caption {
                                         Layout.fillWidth: true
-                                        Caption {
-                                            Layout.fillWidth: true
-                                            text: "自动清理过期缓存"
-                                        }
-                                        Caption { text: "保留天数" }
-                                        SpinBox {
-                                            id: cacheDays
-                                            from: 1
-                                            to: 365
-                                            editable: true
-                                            value: app.cacheKeepDays
-                                            enabled: cacheCleanupSwitch.checked
-                                            Accessible.name: "缓存保留天数"
-                                            onValueModified: app.setCacheCleanup(cacheCleanupSwitch.checked, value)
-                                        }
-                                        Switch {
-                                            id: cacheCleanupSwitch
-                                            checked: app.cacheCleanupEnabled
-                                            Accessible.name: "自动清理过期缓存"
-                                            onToggled: app.setCacheCleanup(checked, cacheDays.value)
-                                        }
+                                        text: "关闭窗口后，托盘会继续检查追番和已预约分集。"
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Action {
+                                        text: "退出 Anime Player"
+                                        onClicked: shell.requestQuit()
+                                    }
+                                }
+                                Item {
+                                    Layout.preferredHeight: 16
+                                }
+                            }
+                        }
+                    }
+
+                    RoutePane {
+                        id: playingPane
+                        active: shell.route === "player"
+
+                        ColumnLayout {
+                            id: playing
+                            anchors.fill: parent
+                            anchors.margins: shell.isFullscreen ? 0 : 20
+                            spacing: shell.isFullscreen ? 0 : 10
+                            readonly property var currentEntry: shell.mediaEntry(playback.mediaPath)
+                            readonly property bool hasEpisodeContext: !!currentEntry && Number(currentEntry.subject) > 0
+                                && Number(currentEntry.subject) === Number((app.detail || {}).id)
+
+                            Connections {
+                                target: playingPane
+                                function onActiveChanged() {
+                                    if (playingPane.active) {
+                                        screen.revealControls();
+                                    } else {
+                                        controlsTimeout.stop();
+                                        screen.closePopovers();
                                     }
                                 }
                             }
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                Layout.leftMargin: 30
-                                Layout.rightMargin: 30
-                                Caption {
-                                    Layout.fillWidth: true
-                                    text: "关闭窗口后，托盘会继续检查追番和已预约分集。"
-                                    wrapMode: Text.Wrap
-                                }
+                                visible: !shell.isFullscreen
+                                spacing: 10
                                 Action {
-                                    text: "退出 Anime Player"
-                                    onClicked: app.quit()
-                                }
-                            }
-                        }
-                    }
-
-                    ColumnLayout {
-                        id: playing
-                        anchors.fill: parent
-                        anchors.margins: shell.isFullscreen ? 0 : 20
-                        visible: shell.route === "player"
-                        spacing: shell.isFullscreen ? 0 : 9
-                        onVisibleChanged: {
-                            if (visible)
-                                screen.revealControls();
-                            else
-                                controlsTimeout.stop();
-                        }
-                        readonly property var currentEntry: shell.mediaEntry(playback.mediaPath)
-                        readonly property bool hasEpisodeContext: !!currentEntry && Number(currentEntry.subject) > 0
-                            && Number(currentEntry.subject) === Number((app.detail || {}).id)
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: !shell.isFullscreen
-                            spacing: 10
-                            Action {
-                                text: "← 返回"
-                                quiet: true
-                                onClicked: shell.go(shell.previousRoute)
-                            }
-                            Label {
-                                objectName: "playerTitle"
-                                Layout.fillWidth: true
-                                color: shell.paletteText
-                                font.pixelSize: 15
-                                font.bold: true
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                text: playing.currentEntry && playing.currentEntry.episode > 0
-                                      ? (playing.hasEpisodeContext ? app.detail.title : playing.currentEntry.title)
-                                        + " " + shell.episodeNumber(playing.currentEntry.episode)
-                                      : shell.nativePath(playback.mediaPath) || "播放"
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            spacing: shell.isFullscreen ? 0 : 9
-                            Rectangle {
-                                id: screen
-                                objectName: "videoScreen"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                color: "#08080c"
-                                border.color: shell.isFullscreen ? "transparent" : shell.paletteStroke
-                                clip: true
-
-                                property bool recentlyActive: true
-                                property real pendingSeek: -1
-                                readonly property bool controlsVisible: recentlyActive || playbackRail.dragging
-                                    || subtitleOptions.opened || danmakuOptions.opened || speedOptions.opened
-                                readonly property real displayPosition: playbackRail.dragging ? playbackRail.value
-                                    : pendingSeek >= 0 ? pendingSeek : playback.position
-
-                                function revealControls() {
-                                    recentlyActive = true;
-                                    if (playing.visible)
-                                        controlsTimeout.restart();
-                                }
-                                function seekTo(seconds) {
-                                    if (!playbackRail.enabled)
-                                        return;
-                                    pendingSeek = Math.max(0, Math.min(playback.duration, seconds));
-                                    seekTimeout.restart();
-                                    playback.seek(pendingSeek);
-                                }
-
-                                Timer {
-                                    id: controlsTimeout
-                                    objectName: "playbackControlsTimeout"
-                                    interval: 2500
-                                    onTriggered: screen.recentlyActive = false
-                                }
-                                Timer {
-                                    id: seekTimeout
-                                    interval: 1500
-                                    onTriggered: screen.pendingSeek = -1
-                                }
-                                Connections {
-                                    target: playback
-                                    function onPositionChanged() {
-                                        if (screen.pendingSeek >= 0 && Math.abs(playback.position - screen.pendingSeek) < 0.8) {
-                                            screen.pendingSeek = -1;
-                                            seekTimeout.stop();
-                                        }
-                                    }
-                                    function onMediaPathChanged() {
-                                        screen.pendingSeek = -1;
-                                        seekTimeout.stop();
-                                        screen.revealControls();
-                                    }
-                                }
-
-                                VideoSurface {
-                                    anchors.fill: parent
-                                    player: playback
-                                    visible: !!playback.mediaPath
-                                }
-                                DanmakuOverlay {
-                                    anchors.fill: parent
-                                    player: playback
-                                    timeOffset: shell.danmakuOffset
-                                    visible: shell.showDanmaku && !!playback.mediaPath
+                                    text: "返回"
+                                    iconName: "back"
+                                    iconSize: 14
+                                    quiet: true
+                                    onClicked: shell.go(shell.previousRoute)
                                 }
                                 Label {
-                                    width: Math.min(parent.width - 30, 530)
-                                    anchors.centerIn: parent
-                                    color: playback.error ? "#f1c18d" : "#d2cede"
-                                    font.pixelSize: 14
-                                    text: playback.error || (playback.mediaPath ? "" : "打开视频开始播放")
-                                    visible: text.length > 0
-                                    wrapMode: Text.Wrap
-                                    horizontalAlignment: Text.AlignHCenter
-                                }
-                                DropArea {
-                                    anchors.fill: parent
-                                    onDropped: function (drop) {
-                                        if (drop.hasUrls && drop.urls.length > 0) {
-                                            app.openLocal(drop.urls[0]);
-                                            shell.enterPlayer();
-                                            drop.acceptProposedAction();
-                                        }
-                                    }
-                                }
-
-                                HoverHandler {
-                                    property point lastPosition: Qt.point(-1, -1)
-                                    onPointChanged: {
-                                        if (point.position.x !== lastPosition.x || point.position.y !== lastPosition.y) {
-                                            lastPosition = point.position;
-                                            screen.revealControls();
-                                        }
-                                    }
-                                    onHoveredChanged: {
-                                        if (hovered)
-                                            screen.revealControls();
-                                    }
-                                }
-                                MouseArea {
-                                    objectName: "videoClickArea"
-                                    anchors.fill: parent
-                                    acceptedButtons: Qt.LeftButton
-                                    onClicked: {
-                                        screen.revealControls();
-                                        if (playback.mediaPath)
-                                            playback.togglePause();
-                                    }
-                                }
-
-                                Rectangle {
-                                    id: playbackHud
-                                    objectName: "playbackHud"
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    height: 92
-                                    visible: opacity > 0
-                                    enabled: screen.controlsVisible
-                                    opacity: screen.controlsVisible ? 1 : 0
-                                    Behavior on opacity { NumberAnimation { duration: 160 } }
-                                    gradient: Gradient {
-                                        GradientStop { position: 0; color: "#00000000" }
-                                        GradientStop { position: 0.55; color: "#c0000000" }
-                                        GradientStop { position: 1; color: "#ef000000" }
-                                    }
-                                    palette.windowText: "#ffffff"
-                                    palette.buttonText: "#ffffff"
-                                    palette.text: "#f5f3ff"
-                                    palette.button: "#26242f"
-                                    palette.window: "#1c1b24"
-                                    palette.base: "#1c1b24"
-                                    palette.highlight: "#b6a4ff"
-                                    palette.highlightedText: "#211a37"
-
-                                    // Keep buttons and timeline gestures from toggling the video behind the HUD.
-                                    MouseArea { anchors.fill: parent; acceptedButtons: Qt.LeftButton }
-
-                                    ColumnLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 13
-                                        anchors.rightMargin: 13
-                                        anchors.topMargin: 9
-                                        anchors.bottomMargin: 8
-                                        spacing: 0
-
-                                        ProgressSlider {
-                                            id: playbackRail
-                                            objectName: "playbackRail"
-                                            property bool dragging: false
-                                            Layout.fillWidth: true
-                                            from: 0
-                                            to: Math.max(1, playback.duration)
-                                            enabled: playback.duration > 0 && !!playback.mediaPath
-                                            Binding on value {
-                                                when: !playbackRail.dragging
-                                                value: screen.pendingSeek >= 0 ? screen.pendingSeek : playback.position
-                                                restoreMode: Binding.RestoreNone
-                                            }
-                                            onPressedChanged: {
-                                                if (pressed) {
-                                                    dragging = true;
-                                                    screen.revealControls();
-                                                } else if (dragging) {
-                                                    // Let Slider finish updating the value for the release coordinate.
-                                                    Qt.callLater(function () {
-                                                        if (!playbackRail.pressed && playbackRail.dragging) {
-                                                            screen.seekTo(playbackRail.value);
-                                                            playbackRail.dragging = false;
-                                                            screen.revealControls();
-                                                        }
-                                                    });
-                                                }
-                                            }
-                                            onMoved: {
-                                                if (!pressed && !dragging)
-                                                    screen.seekTo(value);
-                                            }
-                                        }
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 4
-                                            VideoControl {
-                                                objectName: "videoPlayPause"
-                                                text: playback.paused ? "▶" : "Ⅱ"
-                                                Accessible.name: playback.paused ? "播放" : "暂停"
-                                                enabled: !!playback.mediaPath
-                                                onClicked: playback.togglePause()
-                                            }
-                                            Label {
-                                                color: "#f5f3ff"
-                                                font.pixelSize: 12
-                                                text: shell.timeLabel(screen.displayPosition) + " / " + shell.timeLabel(playback.duration)
-                                            }
-                                            Item { Layout.fillWidth: true }
-                                            VideoControl {
-                                                text: playback.speed + "×"
-                                                Accessible.name: "播放倍速"
-                                                enabled: !!playback.mediaPath
-                                                onClicked: speedOptions.open()
-                                                Menu {
-                                                    id: speedOptions
-                                                    y: -height - 6
-                                                    Instantiator {
-                                                        model: [0.5, 0.75, 1, 1.25, 1.5, 2]
-                                                        onObjectAdded: function (index, item) { speedOptions.insertItem(index, item); }
-                                                        onObjectRemoved: function (index, item) { speedOptions.removeItem(item); }
-                                                        delegate: MenuItem {
-                                                            required property real modelData
-                                                            text: modelData + "×"
-                                                            checkable: true
-                                                            checked: playback.speed === modelData
-                                                            onTriggered: playback.speed = modelData
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            VideoControl {
-                                                text: "字幕"
-                                                Accessible.name: "字幕设置"
-                                                enabled: !!playback.mediaPath
-                                                onClicked: subtitleOptions.open()
-                                                Menu {
-                                                    id: subtitleOptions
-                                                    y: -height - 6
-                                                    MenuItem { text: "加载外挂字幕"; onTriggered: subtitleDialog.open() }
-                                                    MenuItem {
-                                                        text: "关闭字幕"
-                                                        checkable: true
-                                                        checked: playback.subtitleTrack === -1
-                                                        onTriggered: playback.subtitleTrack = -1
-                                                    }
-                                                    Instantiator {
-                                                        model: playback.subtitleTracks || []
-                                                        onObjectAdded: function (index, item) { subtitleOptions.insertItem(index + 2, item); }
-                                                        onObjectRemoved: function (index, item) { subtitleOptions.removeItem(item); }
-                                                        delegate: MenuItem {
-                                                            required property var modelData
-                                                            text: modelData.title
-                                                            checkable: true
-                                                            checked: playback.subtitleTrack === modelData.id
-                                                            onTriggered: playback.subtitleTrack = modelData.id
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            VideoControl {
-                                                text: "弹幕"
-                                                enabled: !!playback.mediaPath
-                                                onClicked: danmakuOptions.open()
-                                                Menu {
-                                                    id: danmakuOptions
-                                                    y: -height - 6
-                                                    MenuItem { text: "导入弹幕"; onTriggered: danmakuDialog.open() }
-                                                    MenuItem {
-                                                        text: "显示弹幕"
-                                                        checkable: true
-                                                        checked: shell.showDanmaku
-                                                        onTriggered: shell.showDanmaku = checked
-                                                    }
-                                                    MenuSeparator {}
-                                                    MenuItem {
-                                                        text: "提前 0.5 秒"
-                                                        enabled: playback.hasDanmaku && shell.danmakuOffset > -60
-                                                        onTriggered: shell.danmakuOffset -= 0.5
-                                                    }
-                                                    MenuItem {
-                                                        text: "延后 0.5 秒"
-                                                        enabled: playback.hasDanmaku && shell.danmakuOffset < 60
-                                                        onTriggered: shell.danmakuOffset += 0.5
-                                                    }
-                                                    MenuItem {
-                                                        text: "重置偏移（" + shell.danmakuOffset.toFixed(1) + " 秒）"
-                                                        enabled: playback.hasDanmaku && shell.danmakuOffset !== 0
-                                                        onTriggered: shell.danmakuOffset = 0
-                                                    }
-                                                }
-                                            }
-                                            VideoControl {
-                                                text: shell.isFullscreen ? "退出全屏" : "全屏"
-                                                onClicked: shell.toggleFullscreen()
-                                            }
-                                        }
-                                    }
+                                    objectName: "playerTitle"
+                                    Layout.fillWidth: true
+                                    color: shell.paletteText
+                                    font.pixelSize: 16
+                                    font.bold: true
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    text: playing.currentEntry && playing.currentEntry.episode > 0
+                                          ? (playing.hasEpisodeContext ? app.detail.title : playing.currentEntry.title)
+                                            + " " + shell.episodeNumber(playing.currentEntry.episode)
+                                          : shell.nativePath(playback.mediaPath) || "播放"
                                 }
                             }
 
-                            Rectangle {
+                            RowLayout {
+                                Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                Layout.preferredWidth: Math.min(278, Math.max(183, playing.width * 0.26))
-                                visible: !shell.isFullscreen && playing.hasEpisodeContext && app.episodes.length > 0
-                                color: shell.paletteSidebar
-                                border.color: shell.paletteStroke
-                                radius: 8
+                                spacing: shell.isFullscreen ? 0 : 12
 
-                                ColumnLayout {
-                                    anchors.fill: parent
-                                    anchors.margins: 10
-                                    spacing: 7
+                                Rectangle {
+                                    id: screen
+                                    objectName: "videoScreen"
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    color: "#07070c"
+                                    radius: shell.isFullscreen ? 0 : 10
+                                    border.color: shell.isFullscreen ? "transparent" : shell.paletteStroke
+                                    border.width: shell.isFullscreen ? 0 : 1
+                                    clip: true
 
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: app.detail.title || "分集"
-                                        textFormat: Text.PlainText
-                                        color: shell.paletteText
-                                        font.bold: true
-                                        font.pixelSize: 15
-                                        elide: Text.ElideRight
+                                    property bool recentlyActive: true
+                                    property real pendingSeek: -1
+                                    property bool speedOpen: false
+                                    property bool subtitleOpen: false
+                                    property bool danmakuMoreOpen: false
+                                    readonly property bool anyPopoverOpen: speedOpen || subtitleOpen || danmakuMoreOpen
+                                    readonly property bool hudLocked: anyPopoverOpen || playbackRail.dragging
+                                    readonly property bool controlsVisible: recentlyActive || playbackRail.dragging || anyPopoverOpen
+                                    readonly property real displayPosition: playbackRail.dragging ? playbackRail.value
+                                        : pendingSeek >= 0 ? pendingSeek : playback.position
+
+                                    function closePopovers() {
+                                        speedOpen = false;
+                                        subtitleOpen = false;
+                                        danmakuMoreOpen = false;
                                     }
-                                    ListView {
-                                        id: playlist
-                                        objectName: "playerPlaylist"
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        clip: true
-                                        spacing: 3
-                                        model: playing.hasEpisodeContext ? app.episodes : []
-                                        currentIndex: playing.hasEpisodeContext ? app.episodes.findIndex(function (entry) {
-                                            return Number(entry.number) === Number(playing.currentEntry.episode);
-                                        }) : -1
-                                        onCurrentIndexChanged: {
-                                            Qt.callLater(function () {
-                                                if (playlist.currentIndex >= 0)
-                                                    playlist.positionViewAtIndex(playlist.currentIndex, ListView.Contain);
-                                            });
+                                    function openPopover(which) {
+                                        speedOpen = which === "speed";
+                                        subtitleOpen = which === "subtitle";
+                                        danmakuMoreOpen = which === "danmaku";
+                                    }
+                                    function revealControls() {
+                                        recentlyActive = true;
+                                        if (playingPane.active)
+                                            controlsTimeout.restart();
+                                    }
+                                    function triggerPlaybackPulse() {
+                                        if (!smokeMode && playback.mediaPath)
+                                            centerFeedbackAnim.restart();
+                                    }
+                                    function seekTo(seconds) {
+                                        if (!playbackRail.enabled)
+                                            return;
+                                        pendingSeek = Math.max(0, Math.min(playback.duration, seconds));
+                                        seekTimeout.restart();
+                                        playback.seek(pendingSeek);
+                                    }
+
+                                    Timer {
+                                        id: controlsTimeout
+                                        objectName: "playbackControlsTimeout"
+                                        interval: 2600
+                                        onTriggered: {
+                                            if (!screen.hudLocked) {
+                                                screen.recentlyActive = false;
+                                                screen.closePopovers();
+                                            }
                                         }
-                                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                                        delegate: RowLayout {
-                                            id: playlistEntry
-                                            required property var modelData
-                                            readonly property bool current: playing.currentEntry
-                                                && Number(modelData.number) === Number(playing.currentEntry.episode)
-                                            readonly property bool inViewport: y + height > playlist.contentY
-                                                && y < playlist.contentY + playlist.height
-                                            readonly property string actionText: shell.episodeActionLabel(modelData.action)
-                                            width: playlist.width - 10
-                                            height: 37
-                                            spacing: 2
-                                            Action {
-                                                id: episodePlay
+                                    }
+                                    Timer {
+                                        id: seekTimeout
+                                        interval: 1500
+                                        onTriggered: screen.pendingSeek = -1
+                                    }
+                                    Timer {
+                                        id: speedCloseTimer
+                                        interval: 140
+                                        onTriggered: {
+                                            if (!speedBtnHover.hovered && !speedPanelHover.hovered)
+                                                screen.speedOpen = false;
+                                        }
+                                    }
+                                    Timer {
+                                        id: subtitleCloseTimer
+                                        interval: 140
+                                        onTriggered: {
+                                            if (!subtitleBtnHover.hovered && !subtitlePanelHover.hovered)
+                                                screen.subtitleOpen = false;
+                                        }
+                                    }
+                                    Timer {
+                                        id: danmakuCloseTimer
+                                        interval: 140
+                                        onTriggered: {
+                                            if (!danmakuMoreBtnHover.hovered && !danmakuPanelHover.hovered)
+                                                screen.danmakuMoreOpen = false;
+                                        }
+                                    }
+                                    Connections {
+                                        target: playback
+                                        function onPositionChanged() {
+                                            if (screen.pendingSeek >= 0 && Math.abs(playback.position - screen.pendingSeek) < 0.8) {
+                                                screen.pendingSeek = -1;
+                                                seekTimeout.stop();
+                                            }
+                                        }
+                                        function onMediaPathChanged() {
+                                            screen.pendingSeek = -1;
+                                            seekTimeout.stop();
+                                            screen.closePopovers();
+                                            screen.revealControls();
+                                        }
+                                    }
+
+                                    VideoSurface {
+                                        anchors.fill: parent
+                                        player: playback
+                                        visible: !!playback.mediaPath
+                                    }
+                                    DanmakuOverlay {
+                                        anchors.fill: parent
+                                        player: playback
+                                        timeOffset: shell.danmakuOffset
+                                        visible: shell.showDanmaku && !!playback.mediaPath
+                                    }
+                                    Label {
+                                        width: Math.min(parent.width - 30, 530)
+                                        anchors.centerIn: parent
+                                        color: playback.error ? "#f1c18d" : "#d2cede"
+                                        font.pixelSize: 14
+                                        text: playback.error || (playback.mediaPath ? "" : "从片库或番剧详情选择剧集开始播放")
+                                        visible: text.length > 0
+                                        wrapMode: Text.Wrap
+                                        horizontalAlignment: Text.AlignHCenter
+                                    }
+
+                                    Rectangle {
+                                        id: centerFeedback
+                                        anchors.centerIn: parent
+                                        width: 60
+                                        height: 60
+                                        radius: 30
+                                        color: "#9912111c"
+                                        border.width: 1
+                                        border.color: "#33ffffff"
+                                        opacity: 0
+                                        scale: 0.85
+                                        visible: opacity > 0.01
+                                        z: 8
+                                        VectorIcon {
+                                            anchors.centerIn: parent
+                                            name: playback.paused ? "pause" : "play"
+                                            tint: "#ffffff"
+                                            iconSize: 24
+                                        }
+                                        ParallelAnimation {
+                                            id: centerFeedbackAnim
+                                            SequentialAnimation {
+                                                NumberAnimation { target: centerFeedback; property: "opacity"; from: 0; to: 0.92; duration: 90; easing.type: Easing.OutCubic }
+                                                PauseAnimation { duration: 120 }
+                                                NumberAnimation { target: centerFeedback; property: "opacity"; to: 0; duration: 220; easing.type: Easing.OutQuad }
+                                            }
+                                            NumberAnimation { target: centerFeedback; property: "scale"; from: 0.82; to: 1.15; duration: 430; easing.type: Easing.OutCubic }
+                                        }
+                                    }
+
+                                    DropArea {
+                                        anchors.fill: parent
+                                        onDropped: function (drop) {
+                                            if (drop.hasUrls && drop.urls.length > 0) {
+                                                app.openLocal(drop.urls[0]);
+                                                shell.enterPlayer();
+                                                drop.acceptProposedAction();
+                                            }
+                                        }
+                                    }
+
+                                    HoverHandler {
+                                        id: screenHover
+                                        property point lastPosition: Qt.point(-1, -1)
+                                        onPointChanged: {
+                                            if (Math.abs(point.position.x - lastPosition.x) > 0.5 || Math.abs(point.position.y - lastPosition.y) > 0.5) {
+                                                lastPosition = point.position;
+                                                screen.revealControls();
+                                            }
+                                        }
+                                        onHoveredChanged: {
+                                            if (hovered) {
+                                                screen.revealControls();
+                                            } else if (!playbackRail.dragging) {
+                                                screen.recentlyActive = false;
+                                                controlsTimeout.stop();
+                                                screen.closePopovers();
+                                            }
+                                        }
+                                    }
+                                    MouseArea {
+                                        objectName: "videoClickArea"
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.LeftButton
+                                        cursorShape: (shell.isFullscreen && !screen.controlsVisible) ? Qt.BlankCursor : Qt.ArrowCursor
+                                        onClicked: {
+                                            screen.closePopovers();
+                                            screen.revealControls();
+                                            if (playback.mediaPath) {
+                                                playback.togglePause();
+                                                screen.triggerPlaybackPulse();
+                                            }
+                                        }
+                                        onDoubleClicked: {
+                                            if (playback.mediaPath)
+                                                shell.toggleFullscreen();
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        id: playbackHud
+                                        objectName: "playbackHud"
+                                        z: 10
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        height: 104
+                                        clip: false
+                                        visible: opacity > 0.01
+                                        enabled: screen.controlsVisible
+                                        opacity: screen.controlsVisible ? 1 : 0
+                                        property real hudSlide: screen.controlsVisible ? 0 : 12
+                                        transform: Translate { y: playbackHud.hudSlide }
+                                        Behavior on opacity {
+                                            enabled: !smokeMode
+                                            NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
+                                        }
+                                        Behavior on hudSlide {
+                                            enabled: !smokeMode
+                                            NumberAnimation { duration: 210; easing.type: Easing.OutCubic }
+                                        }
+                                        gradient: Gradient {
+                                            GradientStop { position: 0; color: "#00000000" }
+                                            GradientStop { position: 0.42; color: "#990a0912" }
+                                            GradientStop { position: 1; color: "#e80a0912" }
+                                        }
+
+                                        // Keep buttons and timeline gestures from toggling the video behind the HUD.
+                                        MouseArea { anchors.fill: parent; acceptedButtons: Qt.LeftButton }
+
+                                        ColumnLayout {
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            anchors.leftMargin: 16
+                                            anchors.rightMargin: 16
+                                            anchors.bottomMargin: 10
+                                            spacing: 4
+
+                                            ProgressSlider {
+                                                id: playbackRail
+                                                objectName: "playbackRail"
+                                                property bool dragging: false
                                                 Layout.fillWidth: true
-                                                Layout.minimumWidth: 0
-                                                leftPadding: 7
-                                                rightPadding: 7
-                                                primary: playlistEntry.current
-                                                quiet: !playlistEntry.current
-                                                enabled: !!playlistEntry.modelData.path
-                                                opacity: 1
-                                                Accessible.name: shell.episodeNumber(playlistEntry.modelData.number)
-                                                    + (playlistEntry.modelData.title ? " " + playlistEntry.modelData.title : "")
-                                                contentItem: RowLayout {
-                                                    spacing: 5
-                                                    Text {
-                                                        text: shell.episodeNumber(playlistEntry.modelData.number)
-                                                        font.pixelSize: 13
-                                                        color: episodePlay.primary ? shell.paletteOnAccent : shell.paletteText
+                                                from: 0
+                                                to: Math.max(1, playback.duration)
+                                                enabled: playback.duration > 0 && !!playback.mediaPath
+                                                Binding on value {
+                                                    when: !playbackRail.dragging
+                                                    value: screen.pendingSeek >= 0 ? screen.pendingSeek : playback.position
+                                                    restoreMode: Binding.RestoreNone
+                                                }
+                                                onPressedChanged: {
+                                                    if (pressed) {
+                                                        dragging = true;
+                                                        screen.revealControls();
+                                                    } else if (dragging) {
+                                                        Qt.callLater(function () {
+                                                            if (!playbackRail.pressed && playbackRail.dragging) {
+                                                                screen.seekTo(playbackRail.value);
+                                                                playbackRail.dragging = false;
+                                                                if (screenHover.hovered)
+                                                                    screen.revealControls();
+                                                                else
+                                                                    screen.recentlyActive = false;
+                                                            }
+                                                        });
                                                     }
+                                                }
+                                                onMoved: {
+                                                    if (!pressed && !dragging)
+                                                        screen.seekTo(value);
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+
+                                                VideoControl {
+                                                    id: playPauseBtn
+                                                    objectName: "videoPlayPause"
+                                                    iconName: playback.paused ? "play" : "pause"
+                                                    iconSize: 20
+                                                    Accessible.name: playback.paused ? "播放" : "暂停"
+                                                    enabled: !!playback.mediaPath
+                                                    onClicked: playback.togglePause()
+                                                }
+
+                                                Row {
+                                                    spacing: 5
+                                                    Layout.leftMargin: 4
+                                                    Label {
+                                                        color: "#ffffff"
+                                                        font.pixelSize: 12
+                                                        font.weight: Font.Medium
+                                                        text: shell.timeLabel(screen.displayPosition)
+                                                    }
+                                                    Label {
+                                                        color: "#80ffffff"
+                                                        font.pixelSize: 12
+                                                        text: "/"
+                                                    }
+                                                    Label {
+                                                        color: "#b8ffffff"
+                                                        font.pixelSize: 12
+                                                        text: shell.timeLabel(playback.duration)
+                                                    }
+                                                }
+
+                                                Item { Layout.fillWidth: true }
+
+                                                // Speed hover button & floating popover
+                                                Item {
+                                                    id: speedControlWrap
+                                                    implicitWidth: speedButton.implicitWidth
+                                                    implicitHeight: speedButton.implicitHeight
+                                                    z: 20
+
+                                                    HoverHandler {
+                                                        id: speedBtnHover
+                                                        enabled: !!playback.mediaPath
+                                                        onHoveredChanged: {
+                                                            if (hovered) {
+                                                                speedCloseTimer.stop();
+                                                                screen.openPopover("speed");
+                                                            } else {
+                                                                speedCloseTimer.restart();
+                                                            }
+                                                        }
+                                                    }
+
+                                                    VideoControl {
+                                                        id: speedButton
+                                                        objectName: "videoSpeedButton"
+                                                        text: playback.speed === 1 ? "倍速" : playback.speed + "×"
+                                                        activeHighlight: playback.speed !== 1 || screen.speedOpen
+                                                        Accessible.name: "播放倍速"
+                                                        enabled: !!playback.mediaPath
+                                                        onClicked: screen.openPopover(screen.speedOpen ? "" : "speed")
+                                                    }
+
                                                     Item {
-                                                        id: titleClip
-                                                        Layout.fillWidth: true
-                                                        Layout.fillHeight: true
-                                                        clip: true
-                                                        Text {
-                                                            id: episodeTitle
-                                                            objectName: "episodeTitle-" + playlistEntry.modelData.number
-                                                            readonly property real overflow: Math.max(0, implicitWidth - titleClip.width)
-                                                            anchors.verticalCenter: parent.verticalCenter
-                                                            text: playlistEntry.modelData.title || ""
-                                                            textFormat: Text.PlainText
-                                                            font.pixelSize: 12
-                                                            color: episodePlay.primary ? shell.paletteOnAccent : shell.paletteText
-                                                            SequentialAnimation on x {
-                                                                running: playlist.visible && playlistEntry.inViewport && episodeTitle.overflow > 1
-                                                                loops: Animation.Infinite
-                                                                PauseAnimation { duration: 950 }
-                                                                NumberAnimation {
-                                                                    from: 0
-                                                                    to: -episodeTitle.overflow
-                                                                    duration: Math.max(750, episodeTitle.overflow * 22)
-                                                                    easing.type: Easing.Linear
+                                                        id: speedPopoverBridge
+                                                        anchors.horizontalCenter: parent.horizontalCenter
+                                                        anchors.bottom: parent.top
+                                                        anchors.bottomMargin: -2
+                                                        width: speedPanel.width
+                                                        height: speedPanel.height + 36
+                                                        visible: speedPanel.opacity > 0.01
+                                                        enabled: screen.speedOpen
+
+                                                        HoverHandler {
+                                                            id: speedPanelHover
+                                                            enabled: screen.speedOpen
+                                                            onHoveredChanged: {
+                                                                if (hovered) {
+                                                                    speedCloseTimer.stop();
+                                                                    screen.recentlyActive = true;
+                                                                } else {
+                                                                    speedCloseTimer.restart();
                                                                 }
-                                                                PauseAnimation { duration: 950 }
-                                                                PropertyAction { value: 0 }
-                                                                onStopped: episodeTitle.x = 0
+                                                            }
+                                                        }
+
+                                                        Rectangle {
+                                                            id: speedPanel
+                                                            objectName: "videoSpeedPanel"
+                                                            anchors.top: parent.top
+                                                            anchors.horizontalCenter: parent.horizontalCenter
+                                                            width: 86
+                                                            height: speedOptionsColumn.implicitHeight + 12
+                                                            radius: 10
+                                                            color: "#ed151422"
+                                                            border.width: 1
+                                                            border.color: "#2effffff"
+                                                            opacity: screen.speedOpen ? 1 : 0
+                                                            property real popY: screen.speedOpen ? 0 : 8
+                                                            transform: Translate { y: speedPanel.popY }
+                                                            Behavior on opacity {
+                                                                enabled: !smokeMode
+                                                                NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                                            }
+                                                            Behavior on popY {
+                                                                enabled: !smokeMode
+                                                                NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
+                                                            }
+
+                                                            Column {
+                                                                id: speedOptionsColumn
+                                                                anchors.left: parent.left
+                                                                anchors.right: parent.right
+                                                                anchors.top: parent.top
+                                                                anchors.margins: 6
+                                                                spacing: 2
+
+                                                                Repeater {
+                                                                    model: [2.0, 1.5, 1.25, 1.0, 0.75, 0.5]
+                                                                    delegate: Button {
+                                                                        id: speedOption
+                                                                        required property real modelData
+                                                                        readonly property bool currentSpeed: Math.abs(playback.speed - modelData) < 0.01
+                                                                        width: speedOptionsColumn.width
+                                                                        height: 30
+                                                                        Accessible.name: modelData + " 倍速"
+                                                                        contentItem: Text {
+                                                                            text: speedOption.modelData.toFixed(speedOption.modelData % 1 === 0 ? 1 : (speedOption.modelData * 10 % 1 === 0 ? 1 : 2)) + "×"
+                                                                            color: speedOption.currentSpeed ? "#c8b8ff" : "#f2f0ff"
+                                                                            font.pixelSize: 12
+                                                                            font.bold: speedOption.currentSpeed
+                                                                            horizontalAlignment: Text.AlignHCenter
+                                                                            verticalAlignment: Text.AlignVCenter
+                                                                        }
+                                                                        background: Rectangle {
+                                                                            radius: 6
+                                                                            color: speedOption.hovered ? "#2cffffff" : speedOption.currentSpeed ? "#26b6a4ff" : "transparent"
+                                                                            Behavior on color { ColorAnimation { duration: 110 } }
+                                                                        }
+                                                                        onClicked: {
+                                                                            playback.speed = speedOption.modelData;
+                                                                            screen.speedOpen = false;
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
-                                                onClicked: shell.openVideo(playlistEntry.modelData.path)
+
+                                                // Subtitle hover/click button & floating popover
+                                                Item {
+                                                    id: subtitleControlWrap
+                                                    implicitWidth: subtitleButton.implicitWidth
+                                                    implicitHeight: subtitleButton.implicitHeight
+                                                    z: 20
+
+                                                    HoverHandler {
+                                                        id: subtitleBtnHover
+                                                        enabled: !!playback.mediaPath
+                                                        onHoveredChanged: {
+                                                            if (hovered) {
+                                                                subtitleCloseTimer.stop();
+                                                                screen.openPopover("subtitle");
+                                                            } else {
+                                                                subtitleCloseTimer.restart();
+                                                            }
+                                                        }
+                                                    }
+
+                                                    VideoControl {
+                                                        id: subtitleButton
+                                                        objectName: "videoSubtitleButton"
+                                                        iconName: "subtitle"
+                                                        iconSize: 17
+                                                        text: "字幕"
+                                                        activeHighlight: playback.subtitleTrack !== -1 || screen.subtitleOpen
+                                                        Accessible.name: "字幕设置"
+                                                        enabled: !!playback.mediaPath
+                                                        onClicked: screen.openPopover(screen.subtitleOpen ? "" : "subtitle")
+                                                    }
+
+                                                    Item {
+                                                        id: subtitlePopoverBridge
+                                                        anchors.horizontalCenter: parent.horizontalCenter
+                                                        anchors.bottom: parent.top
+                                                        anchors.bottomMargin: -2
+                                                        width: subtitlePanel.width
+                                                        height: subtitlePanel.height + 36
+                                                        visible: subtitlePanel.opacity > 0.01
+                                                        enabled: screen.subtitleOpen
+
+                                                        HoverHandler {
+                                                            id: subtitlePanelHover
+                                                            enabled: screen.subtitleOpen
+                                                            onHoveredChanged: {
+                                                                if (hovered) {
+                                                                    subtitleCloseTimer.stop();
+                                                                    screen.recentlyActive = true;
+                                                                } else {
+                                                                    subtitleCloseTimer.restart();
+                                                                }
+                                                            }
+                                                        }
+
+                                                        Rectangle {
+                                                            id: subtitlePanel
+                                                            objectName: "videoSubtitlePanel"
+                                                            anchors.top: parent.top
+                                                            anchors.horizontalCenter: parent.horizontalCenter
+                                                            width: 196
+                                                            height: Math.min(240, subtitleOptionsColumn.implicitHeight + 14)
+                                                            radius: 10
+                                                            color: "#ed151422"
+                                                            border.width: 1
+                                                            border.color: "#2effffff"
+                                                            opacity: screen.subtitleOpen ? 1 : 0
+                                                            property real popY: screen.subtitleOpen ? 0 : 8
+                                                            transform: Translate { y: subtitlePanel.popY }
+                                                            Behavior on opacity {
+                                                                enabled: !smokeMode
+                                                                NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                                            }
+                                                            Behavior on popY {
+                                                                enabled: !smokeMode
+                                                                NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
+                                                            }
+
+                                                            Column {
+                                                                id: subtitleOptionsColumn
+                                                                anchors.left: parent.left
+                                                                anchors.right: parent.right
+                                                                anchors.top: parent.top
+                                                                anchors.margins: 7
+                                                                spacing: 3
+
+                                                                Button {
+                                                                    id: loadSubBtn
+                                                                    width: subtitleOptionsColumn.width
+                                                                    height: 32
+                                                                    contentItem: RowLayout {
+                                                                        spacing: 7
+                                                                        VectorIcon {
+                                                                            name: "import"
+                                                                            tint: "#c8b8ff"
+                                                                            iconSize: 15
+                                                                        }
+                                                                        Text {
+                                                                            Layout.fillWidth: true
+                                                                            text: "加载外挂字幕"
+                                                                            color: "#ffffff"
+                                                                            font.pixelSize: 12
+                                                                            elide: Text.ElideRight
+                                                                        }
+                                                                    }
+                                                                    background: Rectangle {
+                                                                        radius: 6
+                                                                        color: loadSubBtn.hovered ? "#2cffffff" : "transparent"
+                                                                        Behavior on color { ColorAnimation { duration: 110 } }
+                                                                    }
+                                                                    onClicked: {
+                                                                        screen.subtitleOpen = false;
+                                                                        subtitleDialog.open();
+                                                                    }
+                                                                }
+
+                                                                Rectangle {
+                                                                    width: subtitleOptionsColumn.width
+                                                                    height: 1
+                                                                    color: "#24ffffff"
+                                                                }
+
+                                                                Button {
+                                                                    id: offSubBtn
+                                                                    width: subtitleOptionsColumn.width
+                                                                    height: 30
+                                                                    contentItem: RowLayout {
+                                                                        spacing: 6
+                                                                        Text {
+                                                                            Layout.fillWidth: true
+                                                                            text: "关闭字幕"
+                                                                            color: playback.subtitleTrack === -1 ? "#c8b8ff" : "#e5e3f5"
+                                                                            font.pixelSize: 12
+                                                                            font.bold: playback.subtitleTrack === -1
+                                                                        }
+                                                                        VectorIcon {
+                                                                            visible: playback.subtitleTrack === -1
+                                                                            name: "check"
+                                                                            tint: "#c8b8ff"
+                                                                            iconSize: 13
+                                                                        }
+                                                                    }
+                                                                    background: Rectangle {
+                                                                        radius: 6
+                                                                        color: offSubBtn.hovered ? "#2cffffff" : playback.subtitleTrack === -1 ? "#24b6a4ff" : "transparent"
+                                                                        Behavior on color { ColorAnimation { duration: 110 } }
+                                                                    }
+                                                                    onClicked: {
+                                                                        playback.subtitleTrack = -1;
+                                                                        screen.subtitleOpen = false;
+                                                                    }
+                                                                }
+
+                                                                Repeater {
+                                                                    model: playback.subtitleTracks || []
+                                                                    delegate: Button {
+                                                                        id: subTrackOption
+                                                                        required property var modelData
+                                                                        readonly property bool activeTrack: playback.subtitleTrack === modelData.id
+                                                                        width: subtitleOptionsColumn.width
+                                                                        height: 30
+                                                                        contentItem: RowLayout {
+                                                                            spacing: 6
+                                                                            Text {
+                                                                                Layout.fillWidth: true
+                                                                                text: subTrackOption.modelData.title
+                                                                                color: subTrackOption.activeTrack ? "#c8b8ff" : "#e5e3f5"
+                                                                                font.pixelSize: 12
+                                                                                font.bold: subTrackOption.activeTrack
+                                                                                elide: Text.ElideRight
+                                                                            }
+                                                                            VectorIcon {
+                                                                                visible: subTrackOption.activeTrack
+                                                                                name: "check"
+                                                                                tint: "#c8b8ff"
+                                                                                iconSize: 13
+                                                                            }
+                                                                        }
+                                                                        background: Rectangle {
+                                                                            radius: 6
+                                                                            color: subTrackOption.hovered ? "#2cffffff" : subTrackOption.activeTrack ? "#24b6a4ff" : "transparent"
+                                                                            Behavior on color { ColorAnimation { duration: 110 } }
+                                                                        }
+                                                                        onClicked: {
+                                                                            playback.subtitleTrack = subTrackOption.modelData.id;
+                                                                            screen.subtitleOpen = false;
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                // Split Danmaku toggle button + three-dots hover popover
+                                                Item {
+                                                    id: danmakuControlWrap
+                                                    implicitWidth: danmakuGroup.implicitWidth
+                                                    implicitHeight: danmakuGroup.implicitHeight
+                                                    z: 20
+
+                                                    Rectangle {
+                                                        id: danmakuGroup
+                                                        implicitWidth: danmakuRow.implicitWidth
+                                                        implicitHeight: 34
+                                                        radius: 8
+                                                        color: shell.showDanmaku ? "#22b6a4ff" : "#18ffffff"
+                                                        border.width: 1
+                                                        border.color: shell.showDanmaku ? "#4cb6a4ff" : "#22ffffff"
+                                                        Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                                                        Behavior on border.color { ColorAnimation { duration: 150 } }
+
+                                                        Row {
+                                                            id: danmakuRow
+                                                            anchors.fill: parent
+                                                            spacing: 0
+
+                                                            Button {
+                                                                id: danmakuToggleBtn
+                                                                objectName: "videoDanmakuToggle"
+                                                                height: 34
+                                                                leftPadding: 10
+                                                                rightPadding: 8
+                                                                enabled: !!playback.mediaPath
+                                                                opacity: enabled ? 1 : 0.45
+                                                                Accessible.name: shell.showDanmaku ? "关闭弹幕" : "开启弹幕"
+                                                                scale: down ? 0.94 : 1.0
+                                                                Behavior on scale { NumberAnimation { duration: 85 } }
+                                                                contentItem: Row {
+                                                                    spacing: 5
+                                                                    anchors.centerIn: parent
+                                                                    VectorIcon {
+                                                                        anchors.verticalCenter: parent.verticalCenter
+                                                                        name: shell.showDanmaku ? "danmaku-on" : "danmaku-off"
+                                                                        tint: shell.showDanmaku ? "#d2c4ff" : "#c0bdd4"
+                                                                        iconSize: 17
+                                                                    }
+                                                                    Text {
+                                                                        anchors.verticalCenter: parent.verticalCenter
+                                                                        text: "弹幕"
+                                                                        font.pixelSize: 13
+                                                                        font.weight: shell.showDanmaku ? Font.DemiBold : Font.Medium
+                                                                        color: shell.showDanmaku ? "#ffffff" : "#c0bdd4"
+                                                                    }
+                                                                }
+                                                                background: Rectangle {
+                                                                    radius: 7
+                                                                    color: danmakuToggleBtn.down ? "#42ffffff" : danmakuToggleBtn.hovered ? "#24ffffff" : "transparent"
+                                                                    Behavior on color { ColorAnimation { duration: 120 } }
+                                                                }
+                                                                onClicked: shell.showDanmaku = !shell.showDanmaku
+                                                            }
+
+                                                            Rectangle {
+                                                                width: 1
+                                                                height: 16
+                                                                anchors.verticalCenter: parent.verticalCenter
+                                                                color: "#33ffffff"
+                                                            }
+
+                                                            Button {
+                                                                id: danmakuMoreBtn
+                                                                objectName: "videoDanmakuMore"
+                                                                width: 30
+                                                                height: 34
+                                                                enabled: !!playback.mediaPath
+                                                                opacity: enabled ? 1 : 0.45
+                                                                Accessible.name: "弹幕更多选项"
+                                                                HoverHandler {
+                                                                    id: danmakuMoreBtnHover
+                                                                    enabled: !!playback.mediaPath
+                                                                    onHoveredChanged: {
+                                                                        if (hovered) {
+                                                                            danmakuCloseTimer.stop();
+                                                                            screen.openPopover("danmaku");
+                                                                        } else {
+                                                                            danmakuCloseTimer.restart();
+                                                                        }
+                                                                    }
+                                                                }
+                                                                contentItem: VectorIcon {
+                                                                    anchors.centerIn: parent
+                                                                    name: "more"
+                                                                    tint: screen.danmakuMoreOpen ? "#d2c4ff" : "#ffffff"
+                                                                    iconSize: 16
+                                                                }
+                                                                background: Rectangle {
+                                                                    radius: 7
+                                                                    color: danmakuMoreBtn.down ? "#42ffffff" : danmakuMoreBtn.hovered || screen.danmakuMoreOpen ? "#26ffffff" : "transparent"
+                                                                    Behavior on color { ColorAnimation { duration: 120 } }
+                                                                }
+                                                                onClicked: screen.openPopover(screen.danmakuMoreOpen ? "" : "danmaku")
+                                                            }
+                                                        }
+                                                    }
+
+                                                    Item {
+                                                        id: danmakuPopoverBridge
+                                                        anchors.right: parent.right
+                                                        anchors.rightMargin: -8
+                                                        anchors.bottom: parent.top
+                                                        anchors.bottomMargin: -2
+                                                        width: danmakuPanel.width
+                                                        height: danmakuPanel.height + 36
+                                                        visible: danmakuPanel.opacity > 0.01
+                                                        enabled: screen.danmakuMoreOpen
+
+                                                        HoverHandler {
+                                                            id: danmakuPanelHover
+                                                            enabled: screen.danmakuMoreOpen
+                                                            onHoveredChanged: {
+                                                                if (hovered) {
+                                                                    danmakuCloseTimer.stop();
+                                                                    screen.recentlyActive = true;
+                                                                } else {
+                                                                    danmakuCloseTimer.restart();
+                                                                }
+                                                            }
+                                                        }
+
+                                                        Rectangle {
+                                                            id: danmakuPanel
+                                                            objectName: "videoDanmakuPanel"
+                                                            anchors.top: parent.top
+                                                            anchors.right: parent.right
+                                                            width: 218
+                                                            height: danmakuPanelColumn.implicitHeight + 16
+                                                            radius: 11
+                                                            color: "#ed151422"
+                                                            border.width: 1
+                                                            border.color: "#2effffff"
+                                                            opacity: screen.danmakuMoreOpen ? 1 : 0
+                                                            property real popY: screen.danmakuMoreOpen ? 0 : 8
+                                                            transform: Translate { y: danmakuPanel.popY }
+                                                            Behavior on opacity {
+                                                                enabled: !smokeMode
+                                                                NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                                            }
+                                                            Behavior on popY {
+                                                                enabled: !smokeMode
+                                                                NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
+                                                            }
+
+                                                            Column {
+                                                                id: danmakuPanelColumn
+                                                                anchors.left: parent.left
+                                                                anchors.right: parent.right
+                                                                anchors.top: parent.top
+                                                                anchors.margins: 8
+                                                                spacing: 8
+
+                                                                Button {
+                                                                    id: importDanmakuBtn
+                                                                    objectName: "videoDanmakuImport"
+                                                                    width: danmakuPanelColumn.width
+                                                                    height: 34
+                                                                    contentItem: RowLayout {
+                                                                        spacing: 7
+                                                                        VectorIcon {
+                                                                            name: "import"
+                                                                            tint: "#c8b8ff"
+                                                                            iconSize: 15
+                                                                        }
+                                                                        Text {
+                                                                            Layout.fillWidth: true
+                                                                            text: "导入本地弹幕"
+                                                                            color: "#ffffff"
+                                                                            font.pixelSize: 12
+                                                                        }
+                                                                        Text {
+                                                                            visible: playback.hasDanmaku
+                                                                            text: "已加载"
+                                                                            color: "#9be3c8"
+                                                                            font.pixelSize: 11
+                                                                        }
+                                                                    }
+                                                                    background: Rectangle {
+                                                                        radius: 7
+                                                                        color: importDanmakuBtn.hovered ? "#2cffffff" : "#14ffffff"
+                                                                        Behavior on color { ColorAnimation { duration: 110 } }
+                                                                    }
+                                                                    onClicked: {
+                                                                        screen.danmakuMoreOpen = false;
+                                                                        danmakuDialog.open();
+                                                                    }
+                                                                }
+
+                                                                Rectangle {
+                                                                    width: danmakuPanelColumn.width
+                                                                    height: 1
+                                                                    color: "#24ffffff"
+                                                                }
+
+                                                                RowLayout {
+                                                                    width: danmakuPanelColumn.width
+                                                                    spacing: 6
+                                                                    Text {
+                                                                        Layout.fillWidth: true
+                                                                        text: "时间偏移"
+                                                                        color: "#d4d1e8"
+                                                                        font.pixelSize: 12
+                                                                    }
+                                                                    Button {
+                                                                        id: resetOffsetBtn
+                                                                        objectName: "videoDanmakuOffsetReset"
+                                                                        visible: Math.abs(shell.danmakuOffset) > 0.01
+                                                                        enabled: playback.hasDanmaku
+                                                                        implicitHeight: 22
+                                                                        leftPadding: 7
+                                                                        rightPadding: 7
+                                                                        contentItem: Text {
+                                                                            text: "重置"
+                                                                            color: "#c8b8ff"
+                                                                            font.pixelSize: 11
+                                                                        }
+                                                                        background: Rectangle {
+                                                                            radius: 5
+                                                                            color: resetOffsetBtn.hovered ? "#2cffffff" : "transparent"
+                                                                        }
+                                                                        onClicked: shell.danmakuOffset = 0
+                                                                    }
+                                                                }
+
+                                                                RowLayout {
+                                                                    width: danmakuPanelColumn.width
+                                                                    spacing: 6
+                                                                    Button {
+                                                                        id: offsetMinusBtn
+                                                                        objectName: "videoDanmakuOffsetMinus"
+                                                                        Layout.preferredWidth: 56
+                                                                        Layout.preferredHeight: 30
+                                                                        enabled: playback.hasDanmaku && shell.danmakuOffset > -60
+                                                                        opacity: enabled ? 1 : 0.4
+                                                                        contentItem: Text {
+                                                                            text: "-0.5s"
+                                                                            color: "#ffffff"
+                                                                            font.pixelSize: 12
+                                                                            horizontalAlignment: Text.AlignHCenter
+                                                                            verticalAlignment: Text.AlignVCenter
+                                                                        }
+                                                                        background: Rectangle {
+                                                                            radius: 6
+                                                                            color: offsetMinusBtn.down ? "#42ffffff" : offsetMinusBtn.hovered ? "#2cffffff" : "#19ffffff"
+                                                                            Behavior on color { ColorAnimation { duration: 110 } }
+                                                                        }
+                                                                        onClicked: shell.danmakuOffset = Math.round((shell.danmakuOffset - 0.5) * 10) / 10
+                                                                    }
+                                                                    Rectangle {
+                                                                        Layout.fillWidth: true
+                                                                        Layout.preferredHeight: 30
+                                                                        radius: 6
+                                                                        color: "#14ffffff"
+                                                                        Text {
+                                                                            anchors.centerIn: parent
+                                                                            text: (shell.danmakuOffset > 0 ? "+" : "") + shell.danmakuOffset.toFixed(1) + "s"
+                                                                            color: playback.hasDanmaku ? "#f5f3ff" : "#7e7a96"
+                                                                            font.pixelSize: 12
+                                                                            font.weight: Font.Medium
+                                                                        }
+                                                                    }
+                                                                    Button {
+                                                                        id: offsetPlusBtn
+                                                                        objectName: "videoDanmakuOffsetPlus"
+                                                                        Layout.preferredWidth: 56
+                                                                        Layout.preferredHeight: 30
+                                                                        enabled: playback.hasDanmaku && shell.danmakuOffset < 60
+                                                                        opacity: enabled ? 1 : 0.4
+                                                                        contentItem: Text {
+                                                                            text: "+0.5s"
+                                                                            color: "#ffffff"
+                                                                            font.pixelSize: 12
+                                                                            horizontalAlignment: Text.AlignHCenter
+                                                                            verticalAlignment: Text.AlignVCenter
+                                                                        }
+                                                                        background: Rectangle {
+                                                                            radius: 6
+                                                                            color: offsetPlusBtn.down ? "#42ffffff" : offsetPlusBtn.hovered ? "#2cffffff" : "#19ffffff"
+                                                                            Behavior on color { ColorAnimation { duration: 110 } }
+                                                                        }
+                                                                        onClicked: shell.danmakuOffset = Math.round((shell.danmakuOffset + 0.5) * 10) / 10
+                                                                    }
+                                                                }
+
+                                                                Text {
+                                                                    visible: !playback.hasDanmaku
+                                                                    width: danmakuPanelColumn.width
+                                                                    text: "导入 XML 弹幕后可调节时间偏移"
+                                                                    color: "#8e8aa6"
+                                                                    font.pixelSize: 11
+                                                                    wrapMode: Text.WordWrap
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                // Fullscreen icon button
+                                                VideoControl {
+                                                    id: fullscreenBtn
+                                                    objectName: "videoFullscreen"
+                                                    iconName: shell.isFullscreen ? "exit-fullscreen" : "fullscreen"
+                                                    iconSize: 19
+                                                    Accessible.name: shell.isFullscreen ? "退出全屏" : "全屏"
+                                                    onClicked: shell.toggleFullscreen()
+                                                }
                                             }
-                                            Action {
-                                                objectName: "playlistAction-" + playlistEntry.modelData.number
-                                                visible: !playlistEntry.modelData.path && playlistEntry.actionText.length > 0
-                                                text: playlistEntry.actionText
-                                                leftPadding: 6
-                                                rightPadding: 6
-                                                quiet: true
-                                                enabled: !["checking", "pending"].includes(playlistEntry.modelData.action)
-                                                onClicked: {
-                                                    if (playlistEntry.modelData.action === "reserved")
-                                                        app.cancelReservation(playlistEntry.modelData.number);
-                                                    else
-                                                        app.requestEpisode(playlistEntry.modelData.number);
+                                        }
+                                    }
+                                }
+
+                                // Episode Playlist with hover-only marquee scroll
+                                Rectangle {
+                                    Layout.fillHeight: true
+                                    Layout.preferredWidth: Math.min(286, Math.max(192, playing.width * 0.26))
+                                    visible: !shell.isFullscreen && playing.hasEpisodeContext && app.episodes.length > 0
+                                    color: shell.paletteSidebar
+                                    border.color: shell.paletteStroke
+                                    radius: 10
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 11
+                                        spacing: 8
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            Layout.leftMargin: 4
+                                            text: app.detail.title || "分集"
+                                            textFormat: Text.PlainText
+                                            color: shell.paletteText
+                                            font.bold: true
+                                            font.pixelSize: 15
+                                            elide: Text.ElideRight
+                                        }
+                                        ListView {
+                                            id: playlist
+                                            objectName: "playerPlaylist"
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            clip: true
+                                            spacing: 3
+                                            model: playing.hasEpisodeContext ? app.episodes : []
+                                            currentIndex: playing.hasEpisodeContext ? app.episodes.findIndex(function (entry) {
+                                                return Number(entry.number) === Number(playing.currentEntry.episode);
+                                            }) : -1
+                                            onCurrentIndexChanged: {
+                                                Qt.callLater(function () {
+                                                    if (playlist.currentIndex >= 0)
+                                                        playlist.positionViewAtIndex(playlist.currentIndex, ListView.Contain);
+                                                });
+                                            }
+                                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                            delegate: Rectangle {
+                                                id: playlistEntry
+                                                required property var modelData
+                                                readonly property bool current: playing.currentEntry
+                                                    && Number(modelData.number) === Number(playing.currentEntry.episode)
+                                                readonly property bool inViewport: y + height > playlist.contentY
+                                                    && y < playlist.contentY + playlist.height
+                                                readonly property string actionText: shell.episodeActionLabel(modelData.action)
+                                                readonly property bool playable: !!modelData.path
+                                                readonly property bool rowHovered: entryHover.hovered
+                                                objectName: "playlistEntry-" + playlistEntry.modelData.number
+                                                width: playlist.width - 10
+                                                height: 38
+                                                radius: 8
+                                                color: current
+                                                    ? shell.paletteAccent
+                                                    : rowHovered ? shell.paletteRaised : "transparent"
+                                                Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+
+                                                HoverHandler { id: entryHover }
+
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 8
+                                                    anchors.rightMargin: 4
+                                                    spacing: 4
+
+                                                    Item {
+                                                        id: episodePlayArea
+                                                        Layout.fillWidth: true
+                                                        Layout.fillHeight: true
+                                                        Layout.minimumWidth: 0
+                                                        Accessible.role: Accessible.Button
+                                                        Accessible.name: shell.episodeNumber(playlistEntry.modelData.number)
+                                                            + (playlistEntry.modelData.title ? " " + playlistEntry.modelData.title : "")
+
+                                                        MouseArea {
+                                                            anchors.fill: parent
+                                                            enabled: playlistEntry.playable
+                                                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                            onClicked: shell.openVideo(playlistEntry.modelData.path)
+                                                        }
+
+                                                        RowLayout {
+                                                            anchors.fill: parent
+                                                            spacing: 6
+                                                            Text {
+                                                                text: shell.episodeNumber(playlistEntry.modelData.number)
+                                                                font.pixelSize: 13
+                                                                font.weight: playlistEntry.current ? Font.Bold : Font.Medium
+                                                                color: playlistEntry.current ? shell.paletteOnAccent : shell.paletteMuted
+                                                            }
+                                                            Item {
+                                                                id: titleClip
+                                                                Layout.fillWidth: true
+                                                                Layout.fillHeight: true
+                                                                clip: true
+                                                                TextMetrics {
+                                                                    id: titleMetrics
+                                                                    font: episodeTitle.font
+                                                                    text: episodeTitle.text
+                                                                }
+                                                                readonly property real overflow: Math.max(0, Math.ceil(titleMetrics.advanceWidth) - titleClip.width)
+                                                                readonly property bool scrolling: playlist.visible && playlistEntry.inViewport && playlistEntry.rowHovered && overflow > 2
+                                                                onScrollingChanged: {
+                                                                    if (scrolling)
+                                                                        resetTitleX.stop();
+                                                                    else if (episodeTitle.x !== 0)
+                                                                        resetTitleX.restart();
+                                                                }
+                                                                Text {
+                                                                    id: episodeTitle
+                                                                    objectName: "episodeTitle-" + playlistEntry.modelData.number
+                                                                    readonly property real overflow: titleClip.overflow
+                                                                    readonly property bool scrolling: titleClip.scrolling
+                                                                    anchors.verticalCenter: parent.verticalCenter
+                                                                    width: titleClip.scrolling ? Math.ceil(titleMetrics.advanceWidth) + 4 : titleClip.width
+                                                                    elide: titleClip.scrolling ? Text.ElideNone : Text.ElideRight
+                                                                    text: playlistEntry.modelData.title || ""
+                                                                    textFormat: Text.PlainText
+                                                                    font.pixelSize: 12
+                                                                    color: playlistEntry.current ? shell.paletteOnAccent : shell.paletteText
+                                                                    SequentialAnimation {
+                                                                        id: marqueeAnim
+                                                                        running: titleClip.scrolling
+                                                                        loops: Animation.Infinite
+                                                                        PauseAnimation { duration: 280 }
+                                                                        NumberAnimation {
+                                                                            target: episodeTitle
+                                                                            property: "x"
+                                                                            from: 0
+                                                                            to: -titleClip.overflow - 12
+                                                                            duration: Math.max(850, (titleClip.overflow + 12) * 24)
+                                                                            easing.type: Easing.Linear
+                                                                        }
+                                                                        PauseAnimation { duration: 700 }
+                                                                        NumberAnimation {
+                                                                            target: episodeTitle
+                                                                            property: "x"
+                                                                            to: 0
+                                                                            duration: 260
+                                                                            easing.type: Easing.OutCubic
+                                                                        }
+                                                                        PauseAnimation { duration: 450 }
+                                                                    }
+                                                                    NumberAnimation {
+                                                                        id: resetTitleX
+                                                                        target: episodeTitle
+                                                                        property: "x"
+                                                                        to: 0
+                                                                        duration: 160
+                                                                        easing.type: Easing.OutCubic
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    Action {
+                                                        objectName: "playlistAction-" + playlistEntry.modelData.number
+                                                        visible: !playlistEntry.modelData.path && playlistEntry.actionText.length > 0
+                                                        text: playlistEntry.actionText
+                                                        implicitHeight: 28
+                                                        leftPadding: 8
+                                                        rightPadding: 8
+                                                        font.pixelSize: 12
+                                                        quiet: true
+                                                        enabled: !["checking", "pending"].includes(playlistEntry.modelData.action)
+                                                        onClicked: {
+                                                            if (playlistEntry.modelData.action === "reserved")
+                                                                app.cancelReservation(playlistEntry.modelData.number);
+                                                            else
+                                                                app.requestEpisode(playlistEntry.modelData.number);
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -2440,10 +3868,22 @@ ApplicationWindow {
                 }
 
                 Rectangle {
+                    id: noticeBar
+                    readonly property bool shown: !shell.isFullscreen && (app.notice || "").length > 0
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 30
-                    visible: !shell.isFullscreen && (app.notice || "").length > 0
+                    Layout.preferredHeight: shown ? 32 : 0
+                    visible: shown || opacity > 0.01
+                    opacity: shown ? 1 : 0
+                    clip: true
                     color: shell.paletteSidebar
+                    Behavior on Layout.preferredHeight {
+                        enabled: !smokeMode
+                        NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
+                    }
+                    Behavior on opacity {
+                        enabled: !smokeMode
+                        NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                    }
                     Rectangle {
                         height: 1
                         width: parent.width
@@ -2459,6 +3899,15 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    Rectangle {
+        id: fullscreenVeil
+        anchors.fill: parent
+        z: 1000
+        color: "#07070c"
+        opacity: 0
+        visible: opacity > 0.01
     }
 
     DropArea {

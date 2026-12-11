@@ -90,6 +90,7 @@ public:
     Q_INVOKABLE void markWatched(const QString &path, bool watched);
     Q_INVOKABLE void keepEpisode(const QString &path, bool keep);
     Q_INVOKABLE void setCleanup(bool enable, int days);
+    Q_INVOKABLE bool canSuspendWindow() const;
     Q_INVOKABLE bool suspendWindow();
     Q_INVOKABLE void quit();
     Q_INVOKABLE void cleanNow();
@@ -107,6 +108,7 @@ signals:
     void detailChanged();
     void statusChanged();
     void storageChanged();
+    void windowRevealed();
 
 private:
     using EpisodeList = QList<Episode>;

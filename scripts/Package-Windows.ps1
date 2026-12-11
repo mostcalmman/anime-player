@@ -142,6 +142,7 @@ try {
     if (Test-Path -LiteralPath $license -PathType Leaf) { Copy-Item -LiteralPath $license -Destination $stage }
     $documentation = New-Item -ItemType Directory -Path (Join-Path $stage 'docs')
     Get-ChildItem -LiteralPath (Join-Path $project 'docs') -Filter '*.md' -File |
+        Where-Object { $_.Name -ne 'session.md' } |
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $documentation.FullName }
     if ($ArchiveFormat -eq '7z') {
         $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
